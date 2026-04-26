@@ -1,0 +1,45 @@
+# nodule_spotter standalone-CLI configuration template
+#
+# THIS FILE IS ONLY USED BY:
+#   python -m nodule_spotter.main  (the standalone detection CLI)
+#
+# If you are running the full pipeline via main.py, this file is NOT read.
+# Spotter settings for the pipeline are configured in the root config.yaml
+# under the "spotter:" section (see config.example.yaml).
+#
+# To use the standalone CLI:
+#   cp nodule_spotter/config.example.yaml nodule_spotter/config.yaml
+#   # edit config.yaml and fill in your api_key
+#   python -m nodule_spotter.main --config nodule_spotter/config.yaml ...
+
+defaults:
+  api_base: https://your-openai-compatible-endpoint/v1
+  api_key:  sk-replace-me
+  model:    gpt-4o
+
+nodule_spotter:
+  clustering:
+    # DBSCAN neighborhood radius in IoU-distance units (1 - IoU).
+    # eps=0.5 is equivalent to an IoU threshold of 0.5.
+    eps: 0.5
+    # Minimum masks that must share a neighborhood for a cluster to
+    # form. Setting to 2 means at least 2 detectors must agree.
+    min_samples: 2
+    # Per-pixel mean threshold applied after averaging cluster members.
+    binarize_threshold: 0.5
+
+  judging_panel:
+    # Candidate accepted iff sum(sign_j * confidence_j) > this value.
+    accept_threshold: 0.0
+    # How the image + mask pair is shown to each VLM:
+    #   overlay — one composite image with the mask drawn in red
+    #   pair    — two images (CT slice, binary mask) in one message
+    input_mode: overlay
+
+    judges:
+      - name: gpt-4o
+        model: gpt-4o
+      - name: claude-sonnet
+        model: claude-sonnet-4-5
+      - name: qwen-vl
+        model: qwen2.5-vl-72b-instruct

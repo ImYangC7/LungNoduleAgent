@@ -1,0 +1,126 @@
+# LungNoduleAgent — pipeline configuration
+#
+# USAGE:
+#   cp config.example.yaml config.yaml
+#   # Edit config.yaml with your API keys / model endpoints
+#   python main.py --config config.yaml --case-id P001 --image P001.png --mask P001.png
+#
+# NOTE: config.yaml is in .gitignore — never commit real keys.
+#
+# API keys can also be set via environment variables to avoid storing
+# them in this file.  LiteLLM reads OPENAI_API_KEY, ANTHROPIC_API_KEY,
+# etc. automatically, so you can leave api_key fields empty or omit them:
+#
+#   export OPENAI_API_KEY=sk-...
+#   export ANTHROPIC_API_KEY=sk-ant-...
+
+concurrency: 4          # max parallel cases in --jsonl batch mode
+output_dir: ./lungnoduleagent_runs
+verbose: false          # true → print CT report + MAS debate to stdout
+
+stages:
+
+  # ── Stage 1: Nodule Spotter ─────────────────────────────────────────────────
+  # Detects nodules from raw CT slices and outputs a binary mask.
+  # Enabled by default. Auto-skips if --mask is already provided externally.
+  #
+  # To disable entirely (e.g., you always supply masks): set enabled: false.
+  #
+  # detectors: run in parallel; results are merged via DBSCAN clustering.
+  #   type: classical  — blob-based detector, no weights or GPU needed (default)
+  #   type: yolo       — YOLOv5/v8/v11 checkpoint; requires: pip install ultralytics
+  #   type: custom     — any importable class; add class + constructor kwargs
+  #
+  # panel: VLM judge that scores each cluster and filters false positives.
+  #   Enabled by default. Set to null to accept all clusters without LLM filtering.
+  spotter:
+    enabled: true
+    detectors:
+      - type: classical
+      # - type: yolo
+      #   weights_path: /path/to/yolo_lung.pt
+    cluster_eps: 0.5
+    cluster_min_samples: 2
+    iou_threshold: 0.3
+    panel:
+      model: gpt-4o
+      api_base: https://api.openai.com/v1
+      api_key: ""     # or set OPENAI_API_KEY env var
+    # To disable VLM filtering (accept all clusters):
+    # panel: null
+
+  # ── Stage 2: Nodule Sizer ───────────────────────────────────────────────────
+  # Measures long/short diameter from the binary mask. Always fast (pure NumPy).
+  # pixel_spacing_cm: calibrated on our 512×512 private dataset (0.281 mm/px).
+  # For different scanners / resolutions, recalibrate with nodule_sizer/validate.py.
+  sizer:
+    enabled: true
+    pixel_spacing_cm: 0.02806
+
+  # ── Stage 3: Simulated Radiologist ─────────────────────────────────────────
+  # Generates a formal CT report from image + mask using NVIDIA DAM.
+  #
+  # SKIP THIS STAGE (enabled: false) if you already have radiology reports.
+  # Pass them via --report "report text" or the "caption" field in your JSONL.
+  #
+  # mode: server — call a running DAM HTTP server (recommended for research).
+  #   Start the server first:
+  #     python simulated_radiologist/dam_server.py \
+  #       --model-path nvidia/DAM-3B \
+  #       --conv-mode v1 --prompt-mode focal_prompt \
+  #       --port 8000 --workers 1
+  #   Requires: pip install torch transformers accelerate fastapi uvicorn
+  #   Model download: huggingface-cli download nvidia/DAM-3B
+  #
+  # mode: direct — load the DAM checkpoint in-process (no separate server).
+  #   Set model_path to the local checkpoint directory.
+  radiologist:
+    enabled: true
+    mode: server
+    server_url: http://localhost:8000
+    model_path: null    # only for mode: direct
+    max_new_tokens: 256
+
+  # ── Stage 4: Doctor Agent System ────────────────────────────────────────────
+  # Multi-agent debate → AIS / MIA / IAC classification.
+  #
+  # mode: mas    — recommended. Multiple specialty judges debate until consensus.
+  # mode: single — one direct LLM call. Cheaper baseline, no debate.
+  #
+  # debate_style:
+  #   cross   — Du et al. (2023) style. Each judge reads the OTHER judges' full
+  #             responses from the previous round and critiques them directly.
+  #             No summary agent needed. Recommended for best diversity.
+  #   summary — A neutral SummaryAgent condenses each round and broadcasts the
+  #             summary to all judges. Requires the "summary" model below.
+  #
+  # judges: 3 or 4 specialty agents. Each can use a different model/endpoint,
+  # which lets you mix OpenAI, Anthropic, and local vLLM models freely.
+  #   role: radiologist | pathologist | oncologist | pulmonologist
+  #
+  # api_key: leave empty ("") to inherit from environment variable
+  #   (OPENAI_API_KEY, ANTHROPIC_API_KEY, etc.)
+  doctor:
+    enabled: true
+    mode: mas
+    debate_style: cross     # cross (recommended) | summary
+    max_rounds: 3
+    early_stop: true
+    judges:
+      - role: radiologist
+        model: gpt-4o
+        api_base: https://api.openai.com/v1
+        api_key: ""           # or set OPENAI_API_KEY
+      - role: pathologist
+        model: claude-sonnet-4-5
+        api_base: https://api.anthropic.com
+        api_key: ""           # or set ANTHROPIC_API_KEY
+      - role: oncologist
+        model: qwen3-vl-235b-a22b-instruct
+        api_base: https://your-vllm-endpoint/v1
+        api_key: ""
+    # summary agent — only used when debate_style: summary
+    # summary:
+    #   model: gpt-4o
+    #   api_base: https://api.openai.com/v1
+    #   api_key: ""

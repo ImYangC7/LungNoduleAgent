@@ -1,0 +1,80 @@
+# LungNoduleAgent — single-model quickstart configuration
+#
+# The fastest way to run the full diagnosis pipeline:
+#   - Requires ONE API key (OpenAI or any OpenAI-compatible endpoint)
+#   - Nodule Spotter is enabled — auto-skips if you pass --mask
+#   - Skips the DAM radiologist (provide reports via --report or JSONL "caption")
+#   - Three judges + VLM panel all use the same model (no multi-provider setup)
+#
+# Usage:
+#   export OPENAI_API_KEY=sk-...
+#
+#   # With a pre-existing mask (spotter auto-skips):
+#   python main.py --config config.single_model.yaml \
+#     --case-id P001 \
+#     --image  /data/P001_ct.png \
+#     --mask   /data/P001_mask.png \
+#     --report "The nodule appears as a part-solid GGN in the right upper lobe..." \
+#     --gt-label MIA
+#
+#   # Without a mask (spotter runs detection automatically):
+#   python main.py --config config.single_model.yaml \
+#     --case-id P001 \
+#     --image  /data/P001_ct.png \
+#     --report "The nodule appears as a part-solid GGN in the right upper lobe..." \
+#     --gt-label MIA
+#
+# To use a local vLLM server instead of OpenAI, replace the model and endpoints:
+#   model: openai/Qwen2.5-VL-72B-Instruct
+#   api_base: http://localhost:8000/v1
+#   api_key: dummy
+
+concurrency: 4
+output_dir: ./lungnoduleagent_runs
+verbose: true
+
+stages:
+
+  # Spotter is enabled. Auto-skips when --mask is provided.
+  # To always skip (if you never need detection): set enabled: false
+  spotter:
+    enabled: true
+    detectors:
+      - type: classical
+    cluster_eps: 0.5
+    cluster_min_samples: 2
+    iou_threshold: 0.3
+    panel:
+      model: gpt-4o
+      api_base: https://api.openai.com/v1
+      api_key: ""     # reads OPENAI_API_KEY from environment
+    # To disable VLM filtering: panel: null
+
+  sizer:
+    enabled: true
+    pixel_spacing_cm: 0.02806
+
+  # Radiologist is disabled: supply reports via --report or JSONL "caption".
+  # To enable DAM report generation: set enabled: true and start dam_server.py
+  radiologist:
+    enabled: false
+
+  doctor:
+    enabled: true
+    mode: mas
+    debate_style: cross
+    max_rounds: 3
+    early_stop: true
+    judges:
+      - role: radiologist
+        model: gpt-4o
+        api_base: https://api.openai.com/v1
+        api_key: ""     # reads OPENAI_API_KEY from environment
+      - role: pathologist
+        model: gpt-4o
+        api_base: https://api.openai.com/v1
+        api_key: ""
+      - role: oncologist
+        model: gpt-4o
+        api_base: https://api.openai.com/v1
+        api_key: ""

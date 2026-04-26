@@ -1,0 +1,43 @@
+# ── Runtime outputs ──────────────────────────────────────────────────
+lungnoduleagent_runs/
+
+# ── Python ───────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+
+# ── Virtual environments ──────────────────────────────────────────────
+.venv/
+venv/
+env/
+
+# ── Model weights & large binaries ───────────────────────────────────
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+*.onnx
+*.h5
+
+# ── Secrets / user-customised configs ────────────────────────────────
+# Root pipeline config (copied from config.example.yaml, may contain API keys)
+config.yaml
+# lung_agents standalone-CLI config (api_key / api_base may be customised)
+lung_agents/config.yaml
+# agentbase/config/config.yaml is intentionally tracked (safe debug-only defaults)
+# and is NOT listed here so fresh clones always have it.
+.env
+*.key
+
+# ── Jupyter ──────────────────────────────────────────────────────────
+.ipynb_checkpoints/
+*.ipynb
+
+# ── macOS / editors ──────────────────────────────────────────────────
+.DS_Store
+.idea/
+.vscode/
+*.swp
