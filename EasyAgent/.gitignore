@@ -1,0 +1,10 @@
+/harbor
+/jobs
+
+__pycache__/
+*.py[cod]
+
+/easyagent/config/config.yaml
+*.egg-info
+workspace/
+.env
