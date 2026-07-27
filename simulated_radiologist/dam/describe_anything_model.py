@@ -59,6 +59,11 @@ class DescribeAnythingModel(nn.Module):
     @staticmethod
     def mask_to_box(mask_np):
         mask_coords = np.argwhere(mask_np)
+        if mask_coords.size == 0:
+            # Stage-1 miss → all-black PRED mask. Fall back to the full
+            # image box so focal_crop / crop still produce a valid tensor.
+            h, w = mask_np.shape[:2]
+            return 0, 0, w, h
         y0, x0 = mask_coords.min(axis=0)
         y1, x1 = mask_coords.max(axis=0) + 1
         
@@ -71,6 +76,14 @@ class DescribeAnythingModel(nn.Module):
     def crop_image(cls, pil_img, mask_np, crop_mode, min_box_w=48, min_box_h=48):
         if crop_mode == "full":
             # no crop
+            info = dict(mask_np=mask_np)
+            return pil_img, info
+
+        # Empty mask (e.g. nodule_spotter wrote an all-zero PNG): there is no
+        # ROI to crop. Keep the full image and empty mask channel so DAM can
+        # still run normal full+focal_crop inference instead of crashing in
+        # mask_to_box / producing a zeroed crop_mask image.
+        if not np.any(mask_np):
             info = dict(mask_np=mask_np)
             return pil_img, info
 

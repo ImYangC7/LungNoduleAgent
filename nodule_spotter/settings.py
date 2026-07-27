@@ -1,9 +1,5 @@
 """Configuration loader for the Nodule Spotter module.
 
-Keeps the same shape as ``lung_agents/settings.py`` so the two modules
-can share a single ``config.yaml`` when run together, while remaining
-independently loadable.
-
 Expected config shape::
 
     defaults:
@@ -24,8 +20,6 @@ Expected config shape::
             model: gpt-4o
           - name: claude
             model: claude-sonnet-4-5
-          - name: qwen-vl
-            model: qwen2.5-vl-7b-instruct
 
 Per-judge blocks inherit ``api_base`` / ``api_key`` from ``defaults``.
 """
@@ -34,8 +28,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-
-from agentbase.model.litellm_model import LiteLLMModel
 
 
 DEFAULT_CONFIG_PATH = Path(__file__).parent / "config.yaml"
@@ -54,7 +46,8 @@ class ModelSpec:
             return self.model
         return f"openai/{self.model}"
 
-    def litellm_model(self, **extra: Any) -> LiteLLMModel:
+    def litellm_model(self, **extra: Any):
+        from easyagent.model.litellm_model import LiteLLMModel
         return LiteLLMModel(
             self.litellm_model_id(),
             api_base=self.api_base,
@@ -112,7 +105,6 @@ class SpotterSettings:
         clustering = ns.get("clustering") or {}
         panel_cfg = ns.get("judging_panel") or {}
 
-        # Resolve judges against defaults
         judge_entries: list[JudgeEntry] = []
         for j in panel_cfg.get("judges") or []:
             api_base = j.get("api_base") or defaults.get("api_base")
@@ -151,8 +143,6 @@ class SpotterSettings:
             raw=raw,
             source_path=cfg_path,
         )
-
-    # ── Diagnostics ──────────────────────────────────────────────────
 
     def describe(self) -> str:
         lines = [

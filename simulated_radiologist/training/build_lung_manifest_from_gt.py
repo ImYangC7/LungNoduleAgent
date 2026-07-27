@@ -1,4 +1,5 @@
-"""Build a finetuning manifest from shenzhen_processed/tabular_info_eng.xlsx.
+"""生成gt
+Build a finetuning manifest from shenzhen_processed/tabular_info_eng.xlsx.
 
 The `gt` column is structured by axis but suffers from a few quirks introduced
 by the original checkbox UI:
@@ -320,10 +321,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument(
         "--xlsx",
-        default="./shenzhen_processed/tabular_info_eng.xlsx",
+        default="/home/gyf/yc/lnagent/shenzhen_processed/tabular_info_eng.xlsx",
     )
-    ap.add_argument("--images-dir", default="./shenzhen_processed/images")
-    ap.add_argument("--out", default="./simulated_radiologist/training/lung_train.jsonl")
+    ap.add_argument("--images-dir", default="/home/gyf/yc/lnagent/shenzhen_processed/images")
+    ap.add_argument("--out", default="/home/gyf/yc/lnagent/simulated_radiologist/training/lung_train.jsonl")
     ap.add_argument(
         "--inspect-only", action="store_true",
         help="Only print stats and 5 sample captions; do not write the manifest.",

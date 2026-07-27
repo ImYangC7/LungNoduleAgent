@@ -32,6 +32,22 @@ DEFAULT_PROMPT = (
 )
 
 
+def resolve_filename(directory: str, filename: str) -> str:
+    """Return an existing filename, tolerating manifest/disk case mismatch.
+
+    The Shenzhen assets are stored as lowercase ``p*.png`` while older
+    manifests contain a mixture of ``P*.png`` and lowercase names.  Prefer an
+    exact match so this remains safe for datasets where case is meaningful,
+    then fall back to the lowercase variant used by this dataset.
+    """
+    if os.path.exists(os.path.join(directory, filename)):
+        return filename
+    lower = filename.lower()
+    if lower != filename and os.path.exists(os.path.join(directory, lower)):
+        return lower
+    return filename
+
+
 class LungCaptionDataset(Dataset):
     """Reads a JSONL manifest where each line is:
 
@@ -70,8 +86,13 @@ class LungCaptionDataset(Dataset):
         if skip_missing:
             kept = []
             for r in records:
+                r = dict(r)
+                r["image"] = resolve_filename(images_dir, r["image"])
+                r["mask"] = resolve_filename(
+                    masks_dir, r.get("mask", r["image"])
+                )
                 img_p = os.path.join(images_dir, r["image"])
-                msk_p = os.path.join(masks_dir, r.get("mask", r["image"]))
+                msk_p = os.path.join(masks_dir, r["mask"])
                 if os.path.exists(img_p) and os.path.exists(msk_p):
                     kept.append(r)
             print(f"[LungCaptionDataset] manifest={manifest_path} "

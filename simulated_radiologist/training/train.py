@@ -33,8 +33,8 @@ Usage (Tier A, single GPU):
     cd simulated_radiologist
     python training/train.py \
         --manifest training/lung_train.jsonl \
-        --images-dir ./shenzhen_processed/images \
-        --masks-dir  ./shenzhen_processed/masks \
+        --images-dir /home/gyf/yc/lnagent/shenzhen_processed/images \
+        --masks-dir  /home/gyf/yc/lnagent/shenzhen_processed/masks \
         --output-dir checkpoints/dam_lung_tierA \
         --batch-size 4 --num-epochs 3 --lr 1e-4
 
@@ -371,6 +371,24 @@ def main():
         gradient_checkpointing=False,           # we already enabled it on the LLM submodule
         ddp_find_unused_parameters=True,        # frozen submodules → some params have no grad
     )
+
+    # HF Trainer auto-wraps with nn.DataParallel when n_gpu > 1 and we are
+    # NOT under torch.distributed. DAM's SigLIP vision tower then blows up
+    # with StopIteration inside transformers' `.device` property (empty
+    # parameter iterator on the DataParallel replica). Multi-GPU must go
+    # through torchrun/DDP; for plain `python train.py` pin one GPU.
+    world_size = int(os.environ.get("WORLD_SIZE", "1"))
+    if targs.n_gpu > 1 and world_size == 1:
+        visible = os.environ.get("CUDA_VISIBLE_DEVICES", "(all)")
+        print(
+            f"[warn] {targs.n_gpu} GPUs visible (CUDA_VISIBLE_DEVICES={visible}) "
+            f"but not launched with torchrun; forcing single-GPU to avoid "
+            f"broken DataParallel. For multi-GPU use:\n"
+            f"  torchrun --nproc_per_node=N training/train.py ...\n"
+            f"Or pin one device:\n"
+            f"  CUDA_VISIBLE_DEVICES=0 python training/train.py ..."
+        )
+        targs._n_gpu = 1
 
     # transformers >= 5.0 renamed `tokenizer=` to `processing_class=`. Pass via
     # kwargs so the same script works on both 4.x and 5.x without a hard dep.

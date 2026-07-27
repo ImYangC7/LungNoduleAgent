@@ -1,13 +1,11 @@
 """Small helpers to turn CT slices + masks into VLM-ready inputs.
 
-The Judging Panel sends each candidate mask to one or more VLMs. The
-paper describes the input as "a lung CT image and its corresponding
-mask" — we support both variants:
+The Judging Panel sends each candidate mask to one or more VLMs. We
+support two input variants:
 
   * ``overlay``: one composite PNG with the mask drawn in red on top of
-    the CT slice. Works reliably with any VLM that accepts a single
-    image, including those that only handle one ``image_url`` per turn.
-  * ``pair``: two separate images in one multimodal message (image +
+    the CT slice.
+  * ``pair``: two separate images in one multimodal message (CT slice +
     mask). Some models use the alignment between them as an explicit
     cross-reference cue.
 """
@@ -25,12 +23,7 @@ InputMode = Literal["overlay", "pair"]
 # ── CT slice → PNG bytes ─────────────────────────────────────────────
 
 def _normalize_slice(slice_image: np.ndarray) -> np.ndarray:
-    """Return a uint8 (H, W, 3) RGB array suitable for PNG encoding.
-
-    Accepts float arrays in any range (HU, [0,1], [0,255], …) and
-    rescales to 0–255 via min-max. Already-uint8 inputs are passed
-    through. Single-channel inputs are stacked to 3 channels.
-    """
+    """Return a uint8 (H, W, 3) RGB array suitable for PNG encoding."""
     arr = np.asarray(slice_image)
     if arr.ndim == 3 and arr.shape[-1] == 1:
         arr = arr[..., 0]
@@ -48,7 +41,7 @@ def _normalize_slice(slice_image: np.ndarray) -> np.ndarray:
 
 def _encode_png(rgb: np.ndarray) -> bytes:
     """Encode a uint8 (H, W, 3) RGB array as PNG bytes."""
-    from PIL import Image  # local import: PIL is a heavy optional dep
+    from PIL import Image
 
     img = Image.fromarray(rgb, mode="RGB")
     buf = io.BytesIO()
@@ -76,10 +69,7 @@ def render_overlay(
     color: tuple[int, int, int] = (255, 64, 64),
     alpha: float = 0.45,
 ) -> bytes:
-    """Draw ``mask`` in red (by default) on top of ``slice_image``.
-
-    Both inputs must share H×W. Returns PNG bytes.
-    """
+    """Draw ``mask`` in red on top of ``slice_image``. Returns PNG bytes."""
     base = _normalize_slice(slice_image).astype(np.float32)
     m = (np.asarray(mask) > 0)
     if m.shape != base.shape[:2]:
@@ -103,11 +93,7 @@ def build_vlm_content(
     prompt_text: str,
     mode: InputMode = "overlay",
 ) -> list[dict]:
-    """Return an OpenAI-compatible ``content`` list for one user turn.
-
-    The returned list is suitable as the value of
-    ``Message.user(content=...)`` in EasyAgent.
-    """
+    """Return an OpenAI-compatible ``content`` list for one user turn."""
     if mode == "overlay":
         overlay_png = render_overlay(slice_image, mask)
         return [
@@ -122,10 +108,7 @@ def build_vlm_content(
         mask_png = render_mask_image(mask)
         return [
             {"type": "text", "text": prompt_text},
-            {
-                "type": "text",
-                "text": "[Image 1 — CT slice]",
-            },
+            {"type": "text", "text": "[Image 1 — CT slice]"},
             {
                 "type": "image_url",
                 "image_url": {"url": _to_data_url(image_png)},
