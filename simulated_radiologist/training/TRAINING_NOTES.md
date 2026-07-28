@@ -90,6 +90,40 @@ small linear classifiers on top of mm_projector pooled output for each
 axis. This was the originally-planned next step after v6e closed; see
 the v6e3 entry below for why it became the recommended path.
 
+### v6f — how to train (implemented)
+
+Code: `training/axis_vocab.py`, `training/axis_heads.py`, `--axis-heads` in
+`training/train.py`, eval via `training/evaluate_axis_heads.py`.
+
+```bash
+cd simulated_radiologist
+CUDA_VISIBLE_DEVICES=0 python training/train.py \
+  --model-path checkpoints/dam_lung_pathology_v5/final \
+  --manifest ../shenzhen_processed/lung_train_paraphrased.jsonl \
+  --images-dir ../shenzhen_processed/images \
+  --masks-dir ../shenzhen_processed/masks \
+  --output-dir checkpoints/dam_lung_v6f \
+  --use-lora --lora-mlp --tune-context-provider \
+  --axis-heads --axis-loss-weight 1.0 \
+  --weighted-sampler \
+  --batch-size 2 --grad-accum 4 --num-epochs 2 --lr 5e-6 \
+  --gradient-checkpointing
+
+# Head-only metrics (density/lobe/... without LM generation)
+CUDA_VISIBLE_DEVICES=0 python training/evaluate_axis_heads.py \
+  --model-path checkpoints/dam_lung_v6f/final \
+  --eval-manifest ../shenzhen_processed/lung_eval_split.jsonl \
+  --images-dir ../shenzhen_processed/images \
+  --masks-dir ../shenzhen_processed/masks \
+  --dtype bf16
+
+# Still also run caption-level evaluate_finetuned.py vs v5 BF16 baseline.
+```
+
+Heads are saved to `{output_dir}/final/axis_heads.pt` (not part of DAM's
+partitioned `save_pretrained`). Warm-start from v5; keep BF16 + greedy for
+any LM-side eval.
+
 ## TL;DR
 
 * **Recommended config for ~1500 samples:** single-stage Tier B —

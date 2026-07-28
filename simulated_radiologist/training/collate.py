@@ -6,6 +6,7 @@
 #   labels          [B, L]   = input_ids with everything before the assistant
 #                              response masked to -100 (IGNORE_INDEX)
 #   images          [B, 8, H, W]   stacked 8-channel image tensors
+#   axis_*          (optional) v6f per-axis supervision tensors
 #
 # Label-masking strategy (mirrors LLaVA's preprocess_v1):
 #
@@ -24,12 +25,21 @@ from dam.model.constants import IGNORE_INDEX, IMAGE_TOKEN_INDEX, DEFAULT_IMAGE_T
 from dam.model.conversation import conv_templates, SeparatorStyle
 from dam.model.mm_utils import tokenizer_image_token
 
+from axis_vocab import CATEGORICAL_AXES, MULTI_LABEL_AXES
+
 
 class DAMCollator:
-    def __init__(self, tokenizer, conv_mode: str = "v1", max_length: int = 2048):
+    def __init__(
+        self,
+        tokenizer,
+        conv_mode: str = "v1",
+        max_length: int = 2048,
+        include_axis_labels: bool = False,
+    ):
         self.tokenizer = tokenizer
         self.conv_mode = conv_mode
         self.max_length = max_length
+        self.include_axis_labels = include_axis_labels
 
         # Sanity-check the template once: we only support templates where the
         # response is preceded by a fixed separator we can tokenize as a prefix.
@@ -109,9 +119,23 @@ class DAMCollator:
         # spatial size inside get_image_tensor, so direct stacking is safe).
         images = torch.stack([s["image_tensor"] for s in samples], dim=0)
 
-        return {
+        batch: Dict[str, torch.Tensor] = {
             "input_ids": input_ids_padded,
             "attention_mask": attention_mask,
             "labels": labels_padded,
             "images": images,
         }
+
+        # v6f axis labels (only when training with --axis-heads).
+        if (
+            self.include_axis_labels
+            and samples
+            and "axis_labels" in samples[0]
+            and samples[0]["axis_labels"]
+        ):
+            for axis in list(CATEGORICAL_AXES) + list(MULTI_LABEL_AXES):
+                batch[f"axis_{axis}"] = torch.stack(
+                    [s["axis_labels"][axis] for s in samples], dim=0
+                )
+
+        return batch

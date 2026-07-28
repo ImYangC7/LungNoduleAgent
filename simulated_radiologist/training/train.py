@@ -180,6 +180,113 @@ class WeightedTrainer(Trainer):
         )
 
 
+class AxisHeadTrainer(WeightedTrainer):
+    """Trainer with v6f auxiliary per-axis classification loss.
+
+    Total loss = LM CE + ``axis_loss_weight`` * axis_heads CE/BCE on
+    mean-pooled ``encode_images_with_context`` features.
+    """
+
+    def __init__(
+        self,
+        *args,
+        axis_heads=None,
+        axis_loss_weight: float = 1.0,
+        sample_weights=None,
+        **kwargs,
+    ):
+        super().__init__(*args, sample_weights=sample_weights, **kwargs)
+        self.axis_heads = axis_heads
+        self.axis_loss_weight = float(axis_loss_weight)
+
+    def create_optimizer(self):
+        """Include axis-head params alongside DAM trainables."""
+        opt = super().create_optimizer()
+        if self.axis_heads is None or opt is None:
+            return opt
+        existing = {id(p) for g in opt.param_groups for p in g["params"]}
+        extra = [
+            p
+            for p in self.axis_heads.parameters()
+            if p.requires_grad and id(p) not in existing
+        ]
+        if extra:
+            opt.add_param_group(
+                {"params": extra, "weight_decay": self.args.weight_decay}
+            )
+            print(f"[v6f] optimizer += {sum(p.numel() for p in extra)/1e6:.3f}M axis-head params")
+        return opt
+
+    def compute_loss(self, model, inputs, return_outputs=False, **kwargs):
+        from axis_vocab import CATEGORICAL_AXES, MULTI_LABEL_AXES
+
+        axis_keys = [f"axis_{a}" for a in list(CATEGORICAL_AXES) + list(MULTI_LABEL_AXES)]
+        axis_labels = {}
+        model_inputs = dict(inputs)
+        for k in axis_keys:
+            if k in model_inputs:
+                axis_labels[k[len("axis_"):]] = model_inputs.pop(k)
+
+        if self.axis_heads is None or not axis_labels:
+            outputs = model(**model_inputs)
+            lm_loss = outputs.loss if hasattr(outputs, "loss") else outputs["loss"]
+            return (lm_loss, outputs) if return_outputs else lm_loss
+
+        # Reuse visual tokens from the LM forward instead of a second
+        # encode_images_with_context. A second call sees fp32 `images` from
+        # the Trainer while vision/context LayerNorms stay fp16, which raises
+        # "expected scalar type Half but found Float". Caching also halves
+        # vision compute.
+        raw = model.module if hasattr(model, "module") else model
+        cached = {}
+        orig_encode = raw.encode_images_with_context
+
+        def _encode_and_cache(images):
+            feats = orig_encode(images)
+            cached["feats"] = feats
+            return feats
+
+        raw.encode_images_with_context = _encode_and_cache
+        try:
+            outputs = model(**model_inputs)
+        finally:
+            raw.encode_images_with_context = orig_encode
+
+        lm_loss = outputs.loss if hasattr(outputs, "loss") else outputs["loss"]
+        if "feats" not in cached:
+            raise RuntimeError(
+                "v6f axis heads: encode_images_with_context was not called "
+                "during LM forward; cannot pool visual features."
+            )
+
+        feats = cached["feats"]
+        if feats.dim() != 3:
+            raise RuntimeError(
+                f"encode_images_with_context expected [B,T,H], got {tuple(feats.shape)}"
+            )
+        pooled = feats.mean(dim=1)
+        head_dtype = next(self.axis_heads.parameters()).dtype
+        if pooled.dtype != head_dtype:
+            pooled = pooled.to(dtype=head_dtype)
+
+        labels_dev = {k: v.to(pooled.device) for k, v in axis_labels.items()}
+        axis_loss, stats = self.axis_heads.compute_loss(pooled, labels_dev)
+        total = lm_loss + self.axis_loss_weight * axis_loss
+
+        if self.state.global_step % max(self.args.logging_steps, 1) == 0:
+            dens = stats.get("density_acc")
+            lobe = stats.get("lobe_acc")
+            print(
+                f"[axis] step={self.state.global_step}  "
+                f"lm={float(lm_loss.detach()):.4f}  "
+                f"axis={float(axis_loss.detach()):.4f}  "
+                f"density_acc={dens}  lobe_acc={lobe}",
+                flush=True,
+            )
+
+        return (total, outputs) if return_outputs else total
+
+
 class StdoutLogCallback(TrainerCallback):
     """Print loss / lr / grad_norm to stdout on every log step.
 
@@ -278,6 +385,25 @@ def parse_args():
                     help="Also LoRA-adapt the LLM's MLP (gate/up/down_proj). "
                          "Recommended when you want the LLM to LEARN new domain "
                          "vocabulary, not just adapt style.")
+    # v6f — per-axis classification heads
+    ap.add_argument(
+        "--axis-heads",
+        action="store_true",
+        help="v6f: attach linear classification heads on pooled "
+             "mm_projector features; joint CE/BCE + LM loss.",
+    )
+    ap.add_argument(
+        "--axis-loss-weight",
+        type=float,
+        default=1.0,
+        help="Weight on the v6f axis-head loss relative to LM CE (default 1.0).",
+    )
+    ap.add_argument(
+        "--axis-heads-dropout",
+        type=float,
+        default=0.1,
+        help="Dropout before axis-head logits (default 0.1).",
+    )
     return ap.parse_args()
 
 
@@ -331,7 +457,28 @@ def main():
         model.llm.gradient_checkpointing_enable()
         model.llm.enable_input_require_grads()
 
+    # v6f axis heads (optional).
+    axis_heads = None
+    if args.axis_heads:
+        from axis_heads import AxisClassificationHeads
+
+        hidden = int(getattr(model.config, "hidden_size", 2560))
+        axis_heads = AxisClassificationHeads(
+            hidden_size=hidden, dropout=args.axis_heads_dropout
+        )
+        # Keep heads on same device as the model; fp32 master weights.
+        device = next(model.parameters()).device
+        axis_heads = axis_heads.to(device=device, dtype=torch.float32)
+        n_heads = sum(p.numel() for p in axis_heads.parameters())
+        print(
+            f"[v6f] axis heads ON  hidden={hidden}  params={n_heads/1e6:.3f}M  "
+            f"loss_weight={args.axis_loss_weight}"
+        )
+
     print_trainable_summary(model)
+    if axis_heads is not None:
+        n_h = sum(p.numel() for p in axis_heads.parameters() if p.requires_grad)
+        print(f"[params] axis_heads trainable: {n_h/1e6:.3f}M")
 
     # Dataset / collator.
     train_set = LungCaptionDataset(
@@ -340,7 +487,12 @@ def main():
         masks_dir=args.masks_dir,
         dam=dam,
     )
-    collator = DAMCollator(tokenizer, conv_mode=args.conv_mode, max_length=args.max_length)
+    collator = DAMCollator(
+        tokenizer,
+        conv_mode=args.conv_mode,
+        max_length=args.max_length,
+        include_axis_labels=bool(args.axis_heads),
+    )
 
     # Trainer.
     targs = TrainingArguments(
@@ -400,16 +552,24 @@ def main():
         callbacks=[StdoutLogCallback()],
     )
     import inspect
-    trainer_cls = Trainer
-    if args.weighted_sampler:
+    if args.axis_heads:
+        trainer_cls = AxisHeadTrainer
+        trainer_kwargs["axis_heads"] = axis_heads
+        trainer_kwargs["axis_loss_weight"] = args.axis_loss_weight
+        if args.weighted_sampler:
+            trainer_kwargs["sample_weights"] = train_set.compute_sample_weights()
+    elif args.weighted_sampler:
         trainer_cls = WeightedTrainer
         trainer_kwargs["sample_weights"] = train_set.compute_sample_weights()
+    else:
+        trainer_cls = Trainer
     # Inspect the BASE Trainer signature, not trainer_cls (which may be a
     # subclass using *args/**kwargs that would hide the processing_class kwarg).
     if "processing_class" in inspect.signature(Trainer.__init__).parameters:
         trainer_kwargs["processing_class"] = tokenizer
     else:
         trainer_kwargs["tokenizer"] = tokenizer
+
     trainer = trainer_cls(**trainer_kwargs)
 
     trainer.train()
@@ -479,6 +639,19 @@ def main():
         with open(stm_path, "w") as f:
             _json.dump(stm, f, indent=2)
         print(f"  wrote {stm_path}")
+
+    if axis_heads is not None:
+        heads_path = os.path.join(save_dir, "axis_heads.pt")
+        torch.save(
+            {
+                "state_dict": {k: v.detach().cpu() for k, v in axis_heads.state_dict().items()},
+                "hidden_size": int(getattr(model.config, "hidden_size", 2560)),
+                "dropout": float(args.axis_heads_dropout),
+                "axis_loss_weight": float(args.axis_loss_weight),
+            },
+            heads_path,
+        )
+        print(f"[save] wrote v6f axis heads → {heads_path}")
 
     print("[done]")
 

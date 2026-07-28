@@ -264,4 +264,14 @@ class LungCaptionDataset(Dataset):
             "image_tensor": image_tensor,                   # [8, H, W] fp16
             "prompt": rec.get("prompt") or self.default_prompt,
             "caption": rec["caption"],
+            "axis_labels": self._axis_labels_for(rec["caption"]),
         }
+
+    @staticmethod
+    def _axis_labels_for(caption: str) -> dict:
+        """Parse caption into tensors for v6f axis heads (always attached)."""
+        from evaluate_finetuned import parse_caption
+        from axis_vocab import encode_axes
+
+        return encode_axes(parse_caption(caption))
+

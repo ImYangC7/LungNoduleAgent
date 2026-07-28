@@ -196,9 +196,10 @@ python training/evaluate_finetuned.py \
 
 | File | Purpose |
 |---|---|
-| `train.py` | Training entry point. Loads DAM, applies tier-A/B/C freezing config, optionally injects LoRA, runs HF `Trainer`, saves a partitioned checkpoint. |
-| `dataset.py` | `LungCaptionDataset` — reads the JSONL manifest, calls `dam.get_image_tensor` so preprocessing is bit-exact with inference. Also defines the inverse-frequency weighted sampler used by v4. |
-| `collate.py` | `DAMCollator` — builds `input_ids` / `labels` / `attention_mask` (bool!) / `images`, masking everything before the assistant response so the loss only sees the caption. |
+| `train.py` | Training entry point. Loads DAM, applies tier-A/B/C freezing config, optionally injects LoRA, optional **v6f `--axis-heads`**, runs HF `Trainer`, saves a partitioned checkpoint (+ `axis_heads.pt`). |
+| `dataset.py` | `LungCaptionDataset` — reads the JSONL manifest, calls `dam.get_image_tensor` so preprocessing is bit-exact with inference. Also defines the inverse-frequency weighted sampler used by v4. Attaches `axis_labels` for v6f. |
+| `collate.py` | `DAMCollator` — builds `input_ids` / `labels` / `attention_mask` (bool!) / `images`, masking everything before the assistant response so the loss only sees the caption. Optional `include_axis_labels` for v6f. |
+| `axis_vocab.py` / `axis_heads.py` | **v6f**: shared axis vocab + linear heads on pooled mm_projector features (CE/BCE). |
 | `merge_lora_into_checkpoint.py` | Recovery / adapter-swap tool. Given a `lora_adapter/` directory, rebuilds a clean merged DAM checkpoint on top of base DAM-3B. |
 
 ### Inference & evaluation
@@ -207,6 +208,7 @@ python training/evaluate_finetuned.py \
 |---|---|
 | `production_infer.py` | **Canonical production inference entry point.** Hard-codes BF16 + greedy + v5 default. Single-sample or batch JSONL modes. Use this — never call DAM directly from production code. |
 | `evaluate_finetuned.py` | Structured 178-sample eval with per-axis F1/accuracy. Always run with `--temperature 0.0 --top-p 1.0 --dtype bf16`. |
+| `evaluate_axis_heads.py` | **v6f**: discriminative head-only metrics (no LM generation). |
 | `vision_ablation.py` | Diagnostic: re-runs inference with the image tensor zeroed and reports per-axis agreement with the real-image pass. The most useful diagnostic we built — exposed the v6c BF16 noise floor problem. |
 
 ### Data preparation
