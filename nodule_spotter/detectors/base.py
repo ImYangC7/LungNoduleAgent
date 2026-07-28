@@ -5,24 +5,32 @@ interface. A detector takes a 2D CT slice (H×W grayscale array, float
 or uint8) and returns zero or more 2D binary masks — one per proposed
 nodule — plus an optional per-proposal confidence.
 
-Implementations are intentionally empty in this skeleton. Populate them
-with real models (YOLOv5 / DETR / CenterNet / nnUNet / …) when wiring
-weights. The MoE runner only relies on the shape of the return value.
+Concrete MMDetection and Ultralytics adapters implement this interface.
+Third-party detectors can implement it directly or use the detector factory;
+the MoE runner is independent of the model framework.
 """
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 
 
 @dataclass
 class DetectorProposal:
-    """One detector's single-mask proposal with an optional score."""
+    """One proposal in the backend-independent MoE format.
+
+    ``label`` and ``bbox`` retain the backend prediction for auditing.
+    Framework-specific values may be stored in ``meta``.
+    """
 
     mask: np.ndarray        # binary, same H×W as the input slice
     confidence: float | None = None
+    label: int | None = None
+    bbox: tuple[float, float, float, float] | None = None
+    meta: dict[str, Any] = field(default_factory=dict)
 
 
 class BaseDetector(ABC):

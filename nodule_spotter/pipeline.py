@@ -27,12 +27,52 @@ import numpy as np
 
 from nodule_spotter.clustering import MaskClusterer
 from nodule_spotter.moe import MixtureOfExperts
-from nodule_spotter.types import JudgedMask, JudgeVote, SpotterOutput
+from nodule_spotter.types import JudgedMask, SpotterOutput
 
 if TYPE_CHECKING:
     from nodule_spotter.judging_panel import JudgingPanel
 
 logger = logging.getLogger(__name__)
+
+
+def _cluster_confidence(judged: JudgedMask) -> float:
+    """Mean detector confidence of cluster members; missing values are zero."""
+    confidences = [
+        member.confidence
+        for member in judged.cluster.members
+        if member.confidence is not None
+    ]
+    return float(np.mean(confidences)) if confidences else 0.0
+
+
+def _cluster_area(judged: JudgedMask) -> int:
+    return int(np.count_nonzero(judged.cluster.averaged_mask))
+
+
+def _has_agreement(judged: JudgedMask) -> bool:
+    return len({member.source for member in judged.cluster.members}) >= 2
+
+
+def select_top_masks(
+    judged: list[JudgedMask],
+    max_masks: int | None,
+) -> list[np.ndarray]:
+    """Return accepted masks, optionally capped by cross-expert evidence."""
+    accepted = [item for item in judged if item.accepted]
+    if max_masks is None or max_masks <= 0 or len(accepted) <= max_masks:
+        return [item.cluster.averaged_mask for item in accepted]
+
+    agreed = [item for item in accepted if _has_agreement(item)]
+    ranked = sorted(
+        agreed or accepted,
+        key=lambda item: (
+            _cluster_confidence(item),
+            item.score,
+            _cluster_area(item),
+        ),
+        reverse=True,
+    )
+    return [item.cluster.averaged_mask for item in ranked[:max_masks]]
 
 
 @dataclass
@@ -43,11 +83,15 @@ class NoduleSpotter:
     Judging step is skipped and every non-noise cluster is accepted
     straight through. Use this mode for offline evaluation of the
     detection + clustering components when VLM APIs aren't available.
+
+    ``max_masks`` limits accepted outputs per slice. ``None`` (or a
+    non-positive value) keeps every accepted mask.
     """
 
     moe: MixtureOfExperts
     clusterer: MaskClusterer
     panel: "JudgingPanel | None" = None
+    max_masks: int | None = 1
 
     # ── Single slice ────────────────────────────────────────────────
 
@@ -83,7 +127,7 @@ class NoduleSpotter:
                 for c in clusters
             ]
 
-        final_masks = [j.cluster.averaged_mask for j in judged if j.accepted]
+        final_masks = select_top_masks(judged, self.max_masks)
         return SpotterOutput(
             slice_idx=slice_idx,
             final_masks=final_masks,

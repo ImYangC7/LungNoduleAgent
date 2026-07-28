@@ -9,11 +9,15 @@ from typing import Optional
 @dataclass
 class SpotterConfig:
     enabled: bool = True
-    # Each entry: {"type": "classical"|"yolo"|"custom", ...kwargs}
+    # Each entry: {"type": "classical"|"yolo"|"mmdet"|"custom", ...kwargs}
     detectors: list = field(default_factory=lambda: [{"type": "classical"}])
+    max_concurrency: Optional[int] = None
+    fail_fast: bool = True
     cluster_eps: float = 0.5
     cluster_min_samples: int = 2
+    cluster_min_unique_experts: int = 2
     iou_threshold: float = 0.3
+    max_masks: Optional[int] = 1
     # {"model": "...", "api_base": "...", "api_key": "..."} or null to disable VLM filtering
     panel: Optional[dict] = None
 
