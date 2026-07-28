@@ -25,12 +25,7 @@ _SKLEARN_MISSING_WARNED = False
 # ── IoU / distance ────────────────────────────────────────────────────
 
 def mask_iou(a: np.ndarray, b: np.ndarray) -> float:
-    """Intersection-over-Union between two binary masks of matching shape.
-
-    Empty-vs-empty returns 0.0 — those pairs should already have been
-    filtered upstream, but we don't want a division-by-zero to bubble
-    up from DBSCAN's distance callback.
-    """
+    """Intersection-over-Union between two binary masks of matching shape."""
     if a.shape != b.shape:
         raise ValueError(f"mask shape mismatch: {a.shape} vs {b.shape}")
     ab = np.logical_and(a, b).sum()
@@ -66,12 +61,12 @@ class MaskClusterer:
     ----------
     eps :
         DBSCAN neighborhood radius in IoU-distance units. ``eps=0.5`` is
-        equivalent to an IoU threshold of 0.5 (`τ = 1 − ε`). Smaller
-        eps = stricter grouping.
+        equivalent to an IoU threshold of 0.5 (`τ = 1 − ε`).
     min_samples :
-        DBSCAN MinPts. The paper implicitly uses this to drop "one
-        detector hallucinated alone" cases — set to 2 so at least two
-        detectors must agree before a region is promoted to a cluster.
+        DBSCAN MinPts. This counts proposals, not distinct experts.
+    min_unique_experts :
+        Minimum number of distinct detector sources required for a valid
+        cluster. This is the actual cross-expert agreement constraint.
     binarize_threshold :
         After averaging member masks pixel-wise, threshold to a binary
         final mask at this value (paper uses 0.5).
@@ -79,20 +74,17 @@ class MaskClusterer:
 
     eps: float = 0.5
     min_samples: int = 2
+    min_unique_experts: int = 2
     binarize_threshold: float = 0.5
 
-    # ── Main entry point ────────────────────────────────────────────
-
     def cluster(self, candidates: list[MaskCandidate]) -> list[ClusterResult]:
-        """Group overlapping candidate masks and return per-cluster results.
-
-        Returns an empty list when there are no candidates. Single-
-        candidate inputs become either:
-          * one noise cluster (dropped upstream) when ``min_samples > 1``,
-          * or one singleton cluster when ``min_samples == 1``.
-        """
+        """Group overlapping candidate masks and return per-cluster results."""
         if not candidates:
             return []
+        if self.min_samples < 1:
+            raise ValueError("min_samples must be >= 1")
+        if self.min_unique_experts < 1:
+            raise ValueError("min_unique_experts must be >= 1")
 
         masks = [c.mask for c in candidates]
         D = pairwise_distance_matrix(masks)
@@ -110,12 +102,16 @@ class MaskClusterer:
         for lab, indices in sorted(clusters.items()):
             members = [candidates[i] for i in indices]
             avg = self._average_and_binarize([m.mask for m in members])
+            has_expert_consensus = (
+                len({member.source for member in members})
+                >= self.min_unique_experts
+            )
             results.append(
                 ClusterResult(
                     cluster_id=lab,
                     members=members,
                     averaged_mask=avg,
-                    is_noise=False,
+                    is_noise=not has_expert_consensus,
                 )
             )
 
@@ -131,14 +127,8 @@ class MaskClusterer:
             )
         return results
 
-    # ── Internals ──────────────────────────────────────────────────
-
     def _dbscan(self, D: np.ndarray) -> np.ndarray:
-        """Thin wrapper over sklearn's DBSCAN with a precomputed matrix.
-
-        Falls back to a hand-rolled implementation when sklearn is not
-        installed so the module stays importable in minimal environments.
-        """
+        """Thin wrapper over sklearn's DBSCAN with a precomputed matrix."""
         try:
             from sklearn.cluster import DBSCAN
         except ImportError:
@@ -166,12 +156,7 @@ class MaskClusterer:
 # ── Fallback DBSCAN (no sklearn) ──────────────────────────────────────
 
 def _fallback_dbscan(D: np.ndarray, eps: float, min_samples: int) -> np.ndarray:
-    """Minimal DBSCAN for the precomputed-distance case.
-
-    Same label convention as sklearn: cluster ids 0, 1, 2, ... for core
-    members and their reachables, ``-1`` for noise. Good enough for the
-    tens-of-masks we see per slice; don't use for large inputs.
-    """
+    """Minimal DBSCAN for the precomputed-distance case."""
     n = D.shape[0]
     labels = -np.ones(n, dtype=np.int64)
 
@@ -184,8 +169,6 @@ def _fallback_dbscan(D: np.ndarray, eps: float, min_samples: int) -> np.ndarray:
             continue
         N = neighbors(i)
         if len(N) + 1 < min_samples:
-            # labels[i] stays -1 (noise); may be re-labeled if later
-            # reached by another point's expansion.
             continue
         labels[i] = cluster_id
         seeds = list(N)

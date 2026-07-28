@@ -30,7 +30,6 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -39,7 +38,7 @@ from nodule_spotter.image_utils import InputMode, build_vlm_content
 from nodule_spotter.types import ClusterResult, JudgedMask, JudgeVote
 
 if TYPE_CHECKING:
-    from agentbase.model.base import BaseLLM
+    from easyagent.model.base import BaseLLM
 
 logger = logging.getLogger(__name__)
 
@@ -77,8 +76,7 @@ class VLMJudge:
         Any parse failure or model error → sign=-1, confidence=0.0 so
         the candidate loses this vote rather than silently passing.
         """
-        from agentbase.model.schema import Message  # lazy — keeps the
-        # module importable without EasyAgent at module-load time.
+        from easyagent.model.schema import Message
 
         content = build_vlm_content(
             slice_image, mask, prompt_text=self.prompt, mode=self.input_mode
@@ -123,12 +121,10 @@ class JudgingPanel:
     judges :
         The panel members. At least one is required.
     accept_threshold :
-        Paper uses ``> 0``. Raise this to make the panel stricter
-        (e.g. require an extra margin of agreement).
+        Paper uses ``> 0``. Raise this to make the panel stricter.
     drop_noise_clusters :
         If True (default), DBSCAN-noise clusters (``cluster_id == -1``)
-        are auto-rejected without spending VLM calls on them — the
-        paper treats those as outliers upstream.
+        are auto-rejected without spending VLM calls on them.
     """
 
     judges: list[VLMJudge] = field(default_factory=list)
@@ -141,8 +137,6 @@ class JudgingPanel:
         names = [j.name for j in self.judges]
         if len(set(names)) != len(names):
             raise ValueError(f"judge names must be unique; got {names}")
-
-    # ── Per-candidate ────────────────────────────────────────────────
 
     async def evaluate(
         self,
@@ -164,14 +158,12 @@ class JudgingPanel:
             accepted=score > self.accept_threshold,
         )
 
-    # ── Batch convenience ────────────────────────────────────────────
-
     async def evaluate_all(
         self,
         slice_image: np.ndarray,
         clusters: list[ClusterResult],
     ) -> list[JudgedMask]:
-        """Evaluate every cluster concurrently (one gather per panel call)."""
+        """Evaluate every cluster concurrently."""
         return list(
             await asyncio.gather(
                 *[self.evaluate(slice_image, c) for c in clusters]
@@ -185,14 +177,7 @@ _JSON_RE = re.compile(r"\{[^{}]*\}", re.DOTALL)
 
 
 def _parse_verdict(text: str) -> tuple[int | None, float | None]:
-    """Extract ``(opinion, confidence)`` from a judge's raw output.
-
-    Accepts either a bare JSON object or one embedded in free text
-    (common for chatty VLMs). The confidence string in the paper's
-    prompt is free-form — we coerce values like ``"0.87"``, ``"87%"``
-    or ``"high"`` into a float when possible, and otherwise give up
-    and signal an unparseable response.
-    """
+    """Extract ``(opinion, confidence)`` from a judge's raw output."""
     blob = _find_json_object(text)
     if blob is None:
         return None, None
@@ -254,7 +239,7 @@ def _coerce_confidence(value) -> float | None:
             f = float(s)
         except ValueError:
             return None
-        if f > 1.0:          # "87" or "87%" style
+        if f > 1.0:
             f = f / 100.0
         return max(0.0, min(1.0, f))
     return None

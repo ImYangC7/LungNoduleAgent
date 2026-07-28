@@ -31,16 +31,14 @@ class MixtureOfExperts:
     ----------
     detectors :
         The experts. At least one is required. Each must have a unique
-        ``name`` — the name is preserved on every :class:`MaskCandidate`
-        so downstream voting can tell "two detectors agreed" apart from
-        "one detector fired twice".
+        ``name``.
     max_concurrency :
-        Cap on how many detectors run concurrently. Most environments
-        won't benefit from >N threads when N is the number of
-        detectors, but a smaller cap helps when GPU memory is tight.
+        Cap on how many detectors run concurrently.
     warmup_on_init :
-        Call ``detector.warmup()`` once at construction time. Useful to
-        fail fast on missing weights.
+        Call ``detector.warmup()`` once at construction time.
+    fail_fast :
+        Propagate an expert failure by default. Set to ``False`` only when
+        deliberately allowing a partial expert roster.
     """
 
     def __init__(
@@ -48,6 +46,7 @@ class MixtureOfExperts:
         detectors: Iterable[BaseDetector],
         max_concurrency: int | None = None,
         warmup_on_init: bool = False,
+        fail_fast: bool = True,
     ):
         self.detectors: list[BaseDetector] = list(detectors)
         if not self.detectors:
@@ -58,20 +57,18 @@ class MixtureOfExperts:
                 f"Detector names must be unique; got duplicates in {names}"
             )
         self.max_concurrency = max_concurrency or len(self.detectors)
+        if self.max_concurrency < 1:
+            raise ValueError("max_concurrency must be >= 1")
+        self.fail_fast = fail_fast
         if warmup_on_init:
             for d in self.detectors:
                 d.warmup()
-
-    # ── Single-slice entry point ───────────────────────────────────────
 
     async def run_slice(
         self, slice_image: np.ndarray, slice_idx: int = 0
     ) -> list[MaskCandidate]:
         """Dispatch every detector on one slice, gather all proposals."""
         if slice_image.ndim != 2:
-            # Allow (H, W, 1) too, but complain about anything else — most
-            # clinical detectors want a 2D array and will misbehave silently
-            # on a 3-channel image.
             if slice_image.ndim == 3 and slice_image.shape[-1] == 1:
                 slice_image = slice_image[..., 0]
             else:
@@ -84,8 +81,13 @@ class MixtureOfExperts:
         async def _run_one(det: BaseDetector) -> tuple[BaseDetector, list[DetectorProposal]]:
             async with sem:
                 try:
-                    proposals = await asyncio.to_thread(det.detect, slice_image)
+                    loop = asyncio.get_running_loop()
+                    proposals = await loop.run_in_executor(None, det.detect, slice_image)
                 except Exception as e:  # noqa: BLE001
+                    if self.fail_fast:
+                        raise RuntimeError(
+                            f"detector {det.name!r} failed on slice {slice_idx}"
+                        ) from e
                     logger.warning(
                         "detector %r crashed on slice %d: %s",
                         det.name, slice_idx, e,
@@ -107,36 +109,27 @@ class MixtureOfExperts:
                         slice_idx=slice_idx,
                         source=det.name,
                         confidence=p.confidence,
+                        meta={
+                            **p.meta,
+                            "label": p.label,
+                            "bbox": p.bbox,
+                        },
                     )
                 )
         return candidates
 
-    # ── Volume sweep ──────────────────────────────────────────────────
-
     async def run_volume(
         self, slices: Iterable[np.ndarray]
     ) -> list[list[MaskCandidate]]:
-        """Run every slice sequentially, each with detectors in parallel.
-
-        Inter-slice parallelism is deliberately left to the caller —
-        stacking slices into a batch is model-specific and usually more
-        efficient than naive async.
-        """
+        """Run every slice sequentially, each with detectors in parallel."""
         results: list[list[MaskCandidate]] = []
         for idx, sl in enumerate(slices):
             results.append(await self.run_slice(sl, slice_idx=idx))
         return results
 
 
-# ── Internals ─────────────────────────────────────────────────────────
-
 def _to_binary(mask: np.ndarray, expected_shape: tuple[int, ...]) -> np.ndarray | None:
-    """Coerce a detector output into a clean uint8 binary mask.
-
-    Returns ``None`` if the mask is empty or the shape is incompatible
-    with the slice — in either case we drop it rather than crash the
-    whole MoE run.
-    """
+    """Coerce a detector output into a clean uint8 binary mask."""
     if mask is None:
         return None
     arr = np.asarray(mask)

@@ -1,16 +1,36 @@
 # ── Runtime outputs ──────────────────────────────────────────────────
 lungnoduleagent_runs/
+lung_agents_runs/
+nodule_spotter_eval*/
+**/runs/
+**/outputs/
+**/results/
+**/wandb/
+**/mlruns/
+*.log
 
 # ── Python ───────────────────────────────────────────────────────────
 __pycache__/
 *.py[cod]
+*$py.class
 *.pyo
 *.pyd
 .Python
+build/
+dist/
+*.egg-info/
+.eggs/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
 
 # ── Virtual environments ──────────────────────────────────────────────
 .venv/
 venv/
+ENV/
 env/
 
 # ── Model weights & large binaries ───────────────────────────────────
@@ -21,6 +41,29 @@ env/
 *.bin
 *.onnx
 *.h5
+*.hdf5
+*.joblib
+*.pkl
+*.pickle
+simulated_radiologist/checkpoints/
+nodule_spotter_run/
+lung_agents/models/
+
+# ── Datasets (large / PHI) ───────────────────────────────────────────
+data/
+beida_raw
+*_coco/
+*_processed/
+*_yolo/
+
+# Medical imaging
+*.nii
+*.nii.gz
+*.dcm
+*.dicom
+*.mha
+*.mhd
+*.nrrd
 
 # ── Secrets / user-customised configs ────────────────────────────────
 # Root pipeline config (copied from config.example.yaml, may contain API keys)
@@ -30,6 +73,8 @@ lung_agents/config.yaml
 # agentbase/config/config.yaml is intentionally tracked (safe debug-only defaults)
 # and is NOT listed here so fresh clones always have it.
 .env
+.env.*
+!.env.example
 *.key
 
 # ── Jupyter ──────────────────────────────────────────────────────────
@@ -38,6 +83,10 @@ lung_agents/config.yaml
 
 # ── macOS / editors ──────────────────────────────────────────────────
 .DS_Store
+Thumbs.db
 .idea/
 .vscode/
+.claude/
 *.swp
+*.swo
+*~

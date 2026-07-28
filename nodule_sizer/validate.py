@@ -3,10 +3,11 @@
 Runs calibration (pixel spacing fit) for both caliper and ellipse methods,
 then reports per-sample accuracy on all 1548 samples.
 
-Usage (from LungNoduleAgent/ root):
-    python nodule_sizer/validate.py
-    python nodule_sizer/validate.py --plot        # save scatter PNG
-    python nodule_sizer/validate.py --limit 200   # quick test
+Usage (from repo root)::
+
+    python -m nodule_sizer.validate
+    python -m nodule_sizer.validate --plot
+    python -m nodule_sizer.validate --limit 200
 """
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--jsonl",     default=str(ROOT / "lung_agents/lung_reports_with_size.jsonl"))
+    ap.add_argument("--jsonl",     default=str(ROOT / "shenzhen_processed/lung_reports_with_size.jsonl"))
     ap.add_argument("--masks-dir", default=str(ROOT / "shenzhen_processed/masks"))
     ap.add_argument("--plot",      action="store_true")
     ap.add_argument("--out-plot",  default="nodule_sizer/calibration_scatter.png")

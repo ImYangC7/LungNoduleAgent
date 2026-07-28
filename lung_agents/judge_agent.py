@@ -28,12 +28,12 @@ from inspect import iscoroutinefunction
 from pathlib import Path
 from typing import Any
 
-from agentbase.agent.tool_agent import ToolAgent
-from agentbase.memory.base import BaseMemory
-from agentbase.memory.sliding_window import SlidingWindowMemory
-from agentbase.model.base import BaseLLM
-from agentbase.model.schema import Message
-from agentbase.tool import ToolManager
+from easyagent.agent.tool_agent import ToolAgent
+from easyagent.memory.base import BaseMemory
+from easyagent.memory.sliding_window import SlidingWindowMemory
+from easyagent.model.base import BaseLLM
+from easyagent.model.schema import Message
+from easyagent.tool import ToolManager
 
 from lung_agents.graphrag import GRAPHRAG_TOOL_NAME
 from lung_agents.labels import (
@@ -41,6 +41,7 @@ from lung_agents.labels import (
     LABEL_TO_LONG_EN,
     extract_label_from_response,
 )
+from lung_agents.scaffold import StructuredNoduleScaffold
 
 
 JUDGE_SYSTEM_TEMPLATE = """\
@@ -54,48 +55,60 @@ LOW to HIGH malignancy):
   * MIA — {mia_long}
   * IAC — {iac_long}
 
-You have access to a TOOL:
+Optional TOOL (only if exposed in this session):
 
-  * `graphrag_search(query, top_k=5, filters=None)` — search a curated
-    knowledge base of radiology guidelines, histology criteria, and prior
-    annotated lung-nodule cases. Use this whenever you want to ground a
-    specific imaging feature (margin, density, interface, …) in literature
-    before deciding. Issue focused queries — do not paste the whole report.
-    You may call the tool 0 or more times per round.
+  * `graphrag_search(query, axis=None, top_k=None, filters=None)` — search
+    an external knowledge base. Use ONLY for guideline wording about
+    features already in STRUCTURED_FACTS / the report. Do NOT invent
+    findings. If the tool is not available, skip it entirely.
 
 You must reason in a ReAct-like discipline. Every response in a round MUST
 end with a final message that follows this exact structure (use the section
 headers verbatim):
 
 Thought: <what you currently believe and what you still need to inspect>
-Observation: <concrete features you see in the report and image — lobar
-             location, density (solid / part-solid / ground-glass), margin
-             (smooth / spiculated / lobulated), interface, air bronchogram,
-             cavity, vascular convergence, pleural retraction, etc.>
-Evidence: <key snippets you obtained from graphrag_search this round, if
-          any, summarized in 1-3 bullets — each bullet should cite chunk_id>
-Reasoning: <how those features map onto AIS / MIA / IAC, weighing evidence
-           for and against each class from your specialty perspective>
+Observation: <features from STRUCTURED_FACTS first, then any compatible
+             details from the report/image>
+Evidence: <optional; only if you called graphrag_search — else write "none">
+Reasoning: <how STRUCTURED_FACTS + Stage-I prior map onto AIS / MIA / IAC
+           from your specialty; revise prior only with clear image evidence>
+Drivers:
+  - field: <scaffold field name>, value: <value>, note: <brief reason>
+  - field: …, value: …, note: …
 JUDGEMENT: <one of AIS, MIA, IAC>
 
 Strict rules:
-  * Whenever you can usefully ground a claim in the knowledge base, call
-    `graphrag_search` BEFORE writing your final JUDGEMENT message.
+  * SIZE POLICY: use long/short diameter and solid-component values from
+    STRUCTURED_FACTS when present; never invent or estimate mm/cm that
+    are not listed. Cite those sizes in Drivers when they affect the label.
+  * If [STRUCTURED_FACTS — HARD CONSTRAINTS] is present, density,
+    diameters (when listed), soft signs, absences, and the Stage-I
+    classifier prior are authoritative facts — never invent or overwrite
+    them. Prefer the Stage-I prior as the default label; revise only if
+    the image clearly contradicts it.
+  * Do NOT apply memorised R1/R1b/R2/R4 decision-rule tables, and do not
+    cite those rule IDs in Drivers.
+  * Soft signs must NOT upgrade pure_ground_glass to IAC, and must NOT
+    invent measurements.
+  * Absence findings listed in STRUCTURED_FACTS are positive evidence
+    (e.g. no air bronchogram), not missing data.
+  * Call `graphrag_search` only when the tool is available; otherwise
+    proceed with STRUCTURED_FACTS / report / image alone.
   * The final line of the final message MUST be exactly
     `JUDGEMENT: <LABEL>` with one of the three canonical labels above. No
     qualifiers, no extra words on that line.
-  * If `graphrag_search` returns "knowledge base is not yet configured",
-    proceed using only the report and image; do not retry the search.
   * Stay true to your specialty perspective ({role}).
-  * In round 1 you will receive [Report] and [Image].
+  * In round 1 you will receive [STRUCTURED_FACTS] (when available),
+    [Report], and [Image].
   * In rounds >= 2 you will additionally receive [Cross-Agent Summary] and
     you must explicitly say in the Reasoning section whether the summary
     has changed your view, and why.
   * Be decisive: even if uncertain, commit to the most plausible label.
+  * Drivers must cite at least one STRUCTURED_FACTS field when the
+    scaffold is present.
 
 {extra_instructions}
 """
-
 
 _manager = ToolManager()
 
@@ -135,13 +148,9 @@ class JudgeAgent(ToolAgent):
         self.role = role
         self._round = 0
         self._react_iters = react_iters
-
-    # ── Per-case reset ──────────────────────────────────────────────────
-
-    def reset(self) -> None:
-        """Wipe per-case state so the agent can be reused for the next case."""
-        self.clear_history()
-        self._round = 0
+        # Bound per case in first_round so graphrag_search can auto-inject
+        # STRUCTURED_FACTS filters even when the LLM omits them.
+        self._case_scaffold: StructuredNoduleScaffold | None = None
 
     # ── BaseAgent contract: generic single-turn entry ───────────────────
 
@@ -157,11 +166,19 @@ class JudgeAgent(ToolAgent):
         self.add_message(Message.user(user_input))
         return await self._react_loop()
 
-    # ── Round-1 input: report + image ───────────────────────────────────
+    # ── Round-1 input: report + image (+ optional scaffold) ─────────────
 
-    async def first_round(self, report: str, image_path: str | Path) -> str:
+    async def first_round(
+        self,
+        report: str,
+        image_path: str | Path,
+        scaffold: StructuredNoduleScaffold | None = None,
+    ) -> str:
         self._round = 1
-        content = self._build_multimodal_content(report, image_path)
+        self._case_scaffold = scaffold
+        content = self._build_multimodal_content(
+            report, image_path, scaffold=scaffold
+        )
         self.add_message(Message.user(content))
         return await self._react_loop()
 
@@ -300,12 +317,24 @@ class JudgeAgent(ToolAgent):
     # ── Multimodal user-content builder ─────────────────────────────────
 
     @staticmethod
-    def _build_multimodal_content(report: str, image_path: str | Path) -> list[dict[str, Any]]:
-        text = (
-            f"[Report]\n{report.strip() or '(report unavailable)'}\n\n"
-            f"[Image] is attached. The image is a chest CT crop containing the "
-            f"target lung nodule. Inspect it carefully before deciding."
+    def _build_multimodal_content(
+        report: str,
+        image_path: str | Path,
+        scaffold: StructuredNoduleScaffold | None = None,
+    ) -> list[dict[str, Any]]:
+        parts: list[str] = []
+        if scaffold is not None:
+            parts.append(scaffold.to_prompt_block())
+            parts.append("")
+        parts.append(f"[Report]\n{report.strip() or '(report unavailable)'}")
+        parts.append("")
+        parts.append(
+            "[Image] is attached. The image is a chest CT crop containing the "
+            "target lung nodule. Use it to confirm morphology that is "
+            "compatible with STRUCTURED_FACTS; do not invent measurements "
+            "that contradict the scaffold."
         )
+        text = "\n".join(parts)
         return [
             {"type": "text", "text": text},
             {
@@ -329,9 +358,64 @@ class JudgeAgent(ToolAgent):
         tool = _manager.get(name)
         if not tool:
             return f"Tool '{name}' not found"
+        args = dict(arguments or {})
+        if name == GRAPHRAG_TOOL_NAME:
+            args = self._inject_scaffold_filters(args)
         if iscoroutinefunction(tool.execute):
-            return await tool.execute(**arguments)
-        return tool.execute(**arguments)
+            return await tool.execute(**args)
+        return tool.execute(**args)
+
+    def _inject_scaffold_filters(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Merge STRUCTURED_FACTS into graphrag_search filters.
+
+        LLM-supplied keys win on conflict only when they are non-empty;
+        density / soft_signs / absences from the case scaffold fill gaps
+        so axis RAG and causal gating always see the true case facts.
+        """
+        scaffold = self._case_scaffold
+        if scaffold is None:
+            return arguments
+
+        facts = {
+            "case_id": scaffold.case_id,
+            "density": scaffold.density,
+            "soft_signs": list(scaffold.soft_signs),
+            "absences": list(scaffold.absences),
+        }
+        if scaffold.lobe:
+            facts["lobe"] = scaffold.lobe
+
+        filters = dict(arguments.get("filters") or {})
+        # Top-level convenience keys the model sometimes emits.
+        for key in ("density", "soft_signs", "absences", "lobe", "case_id"):
+            if key in arguments and arguments[key] not in (None, "", []):
+                filters.setdefault(key, arguments[key])
+
+        for key, value in facts.items():
+            if value in (None, "", []):
+                continue
+            if key not in filters or filters[key] in (None, "", []):
+                filters[key] = value
+
+        nested = filters.get("facts")
+        if not isinstance(nested, dict):
+            nested = {}
+        for key, value in facts.items():
+            if value in (None, "", []):
+                continue
+            if key not in nested or nested[key] in (None, "", []):
+                nested[key] = value
+        filters["facts"] = nested
+
+        out = dict(arguments)
+        out["filters"] = filters
+        return out
+
+    def clear_history(self) -> None:  # type: ignore[override]
+        """Wipe memory and the bound case scaffold between cases."""
+        self._case_scaffold = None
+        super().clear_history()
+
 
 
 # ── Image helpers (mirrors easyagent.agent.react_agent) ────────────────

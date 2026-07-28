@@ -1,0 +1,7 @@
+# YOLOv8 dataset configuration for the Shenzhen cohort.
+path: data/shenzhen_yolo
+train: train/images
+val: val/images
+test: test/images
+names:
+  0: nodule

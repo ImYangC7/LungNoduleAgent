@@ -1,9 +1,5 @@
 """Configuration loader for the Nodule Spotter module.
 
-Keeps the same shape as ``lung_agents/settings.py`` so the two modules
-can share a single ``config.yaml`` when run together, while remaining
-independently loadable.
-
 Expected config shape::
 
     defaults:
@@ -24,8 +20,6 @@ Expected config shape::
             model: gpt-4o
           - name: claude
             model: claude-sonnet-4-5
-          - name: qwen-vl
-            model: qwen2.5-vl-7b-instruct
 
 Per-judge blocks inherit ``api_base`` / ``api_key`` from ``defaults``.
 """
@@ -34,8 +28,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-
-from agentbase.model.litellm_model import LiteLLMModel
 
 
 DEFAULT_CONFIG_PATH = Path(__file__).parent / "config.yaml"
@@ -54,7 +46,8 @@ class ModelSpec:
             return self.model
         return f"openai/{self.model}"
 
-    def litellm_model(self, **extra: Any) -> LiteLLMModel:
+    def litellm_model(self, **extra: Any):
+        from easyagent.model.litellm_model import LiteLLMModel
         return LiteLLMModel(
             self.litellm_model_id(),
             api_base=self.api_base,
@@ -77,7 +70,8 @@ class JudgeEntry:
 @dataclass
 class ClusteringSettings:
     eps: float = 0.5
-    min_samples: int = 2
+    min_samples: int = 1
+    min_unique_experts: int = 1
     binarize_threshold: float = 0.5
 
 
@@ -92,8 +86,12 @@ class PanelSettings:
 
 @dataclass
 class SpotterSettings:
+    detectors: list[dict[str, Any]]
     clustering: ClusteringSettings
     panel: PanelSettings
+    max_concurrency: int | None = None
+    fail_fast: bool = True
+    max_masks: int | None = 1
     raw: dict[str, Any] = field(default_factory=dict)
     source_path: Path | None = None
 
@@ -111,8 +109,14 @@ class SpotterSettings:
 
         clustering = ns.get("clustering") or {}
         panel_cfg = ns.get("judging_panel") or {}
+        detectors = ns.get("detectors") or []
+        if not isinstance(detectors, list) or not detectors:
+            raise ValueError(
+                "nodule_spotter.detectors must contain at least one detector spec."
+            )
+        if not all(isinstance(spec, dict) for spec in detectors):
+            raise ValueError("Every nodule_spotter.detectors entry must be a mapping.")
 
-        # Resolve judges against defaults
         judge_entries: list[JudgeEntry] = []
         for j in panel_cfg.get("judges") or []:
             api_base = j.get("api_base") or defaults.get("api_base")
@@ -138,9 +142,13 @@ class SpotterSettings:
             )
 
         return cls(
+            detectors=[dict(spec) for spec in detectors],
             clustering=ClusteringSettings(
                 eps=float(clustering.get("eps", 0.5)),
-                min_samples=int(clustering.get("min_samples", 2)),
+                min_samples=int(clustering.get("min_samples", 1)),
+                min_unique_experts=int(
+                    clustering.get("min_unique_experts", 1)
+                ),
                 binarize_threshold=float(clustering.get("binarize_threshold", 0.5)),
             ),
             panel=PanelSettings(
@@ -148,18 +156,31 @@ class SpotterSettings:
                 input_mode=str(panel_cfg.get("input_mode", "overlay")),
                 judges=judge_entries,
             ),
+            max_concurrency=(
+                int(ns["max_concurrency"])
+                if ns.get("max_concurrency") is not None
+                else None
+            ),
+            fail_fast=bool(ns.get("fail_fast", True)),
+            max_masks=(
+                int(ns["max_masks"])
+                if ns.get("max_masks") is not None
+                else None
+            ),
             raw=raw,
             source_path=cfg_path,
         )
 
-    # ── Diagnostics ──────────────────────────────────────────────────
-
     def describe(self) -> str:
         lines = [
             f"nodule_spotter settings ({self.source_path}):",
+            f"  detectors  : {[spec.get('name') or spec.get('type') for spec in self.detectors]}",
             f"  clustering : eps={self.clustering.eps} "
             f"min_samples={self.clustering.min_samples} "
+            f"min_unique_experts={self.clustering.min_unique_experts} "
             f"thresh={self.clustering.binarize_threshold}",
+            f"  execution  : max_concurrency={self.max_concurrency} "
+            f"fail_fast={self.fail_fast} max_masks={self.max_masks}",
             f"  panel      : accept>{self.panel.accept_threshold} "
             f"mode={self.panel.input_mode} "
             f"judges={[j.name for j in self.panel.judges]}",

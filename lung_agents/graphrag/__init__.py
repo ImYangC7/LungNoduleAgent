@@ -15,14 +15,24 @@ Layout
 """
 from lung_agents.graphrag.config import (
     configure_retriever,
+    get_case_causal,
     get_retriever,
+    reset_case_causal,
     reset_retriever,
+    set_case_causal,
 )
 from lung_agents.graphrag.retriever import (
     InMemoryEmbeddingRetriever,
     NullRetriever,
     RetrievedChunk,
     Retriever,
+)
+from lung_agents.graphrag.decision_axis_kb import (
+    AXES,
+    CompositeRetriever,
+    DecisionAxisRetriever,
+    build_all_axis_queries,
+    build_axis_query,
 )
 # Importing the tool module triggers @register_tool, making the tool
 # available to ToolManager even before any judge agent is built.
@@ -48,10 +58,18 @@ __all__ = [
     "configure_retriever",
     "get_retriever",
     "reset_retriever",
+    "set_case_causal",
+    "get_case_causal",
+    "reset_case_causal",
     "Retriever",
     "RetrievedChunk",
     "NullRetriever",
     "InMemoryEmbeddingRetriever",
+    "DecisionAxisRetriever",
+    "CompositeRetriever",
+    "AXES",
+    "build_axis_query",
+    "build_all_axis_queries",
     "GRAPHRAG_TOOL_NAME",
     "_load_msgraphrag",
 ]

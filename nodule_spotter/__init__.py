@@ -14,12 +14,13 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-_ROOT = Path(__file__).resolve().parent.parent
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
+# Keep EasyAgent importable when the parent project has not been installed.
+_EASYAGENT = Path(__file__).resolve().parent.parent / "EasyAgent"
+if _EASYAGENT.exists() and str(_EASYAGENT) not in sys.path:
+    sys.path.insert(0, str(_EASYAGENT))
 
 from nodule_spotter.clustering import MaskClusterer  # noqa: E402
-from nodule_spotter.detectors.base import BaseDetector  # noqa: E402
+from nodule_spotter.inference import MMDetInferencer  # noqa: E402
 from nodule_spotter.moe import MixtureOfExperts  # noqa: E402
 from nodule_spotter.types import (  # noqa: E402
     ClusterResult,
@@ -30,10 +31,8 @@ from nodule_spotter.types import (  # noqa: E402
     SpotterOutput,
 )
 
-# JudgingPanel / VLMJudge / NoduleSpotter pull in EasyAgent + PIL; import
-# them only via the public names below. Users who only need MoE +
-# clustering (e.g. for offline debugging) don't pay that cost.
-def __getattr__(name: str):  # noqa: D401
+
+def __getattr__(name: str):
     if name in {"JudgingPanel", "VLMJudge"}:
         from nodule_spotter.judging_panel import JudgingPanel, VLMJudge
         return {"JudgingPanel": JudgingPanel, "VLMJudge": VLMJudge}[name]
@@ -42,8 +41,8 @@ def __getattr__(name: str):  # noqa: D401
         return NoduleSpotter
     raise AttributeError(name)
 
+
 __all__ = [
-    "BaseDetector",
     "ClusterResult",
     "JudgeVote",
     "JudgedMask",
@@ -51,6 +50,7 @@ __all__ = [
     "Mask",
     "MaskCandidate",
     "MaskClusterer",
+    "MMDetInferencer",
     "MixtureOfExperts",
     "NoduleSpotter",
     "SpotterOutput",

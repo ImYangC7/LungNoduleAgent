@@ -1,0 +1,60 @@
+# Released three-expert Nodule Spotter configuration.
+#
+# The private clinical dataset is not included. This file is sufficient for
+# inference on user-supplied 2-D grayscale CT slices. Artifacts are downloaded
+# lazily from the pinned Hugging Face revision on first use.
+
+nodule_spotter:
+  max_concurrency: 1
+  fail_fast: true
+  max_masks: 1
+
+  detectors:
+    - type: mmdet
+      name: retinanet
+      repo_id: YangC777/LungNoduleAgent
+      revision: f49837be54935361660b0fd9104ba52c72859fe3
+      config_file: DetectionModel/retinanet/retinanet_r18_fpn_shenzhen.py
+      checkpoint_file: DetectionModel/retinanet/retinanet_r18_fpn_shenzhen.pth
+      checkpoint_sha256: 15b2420592825d5ddff0bf3b4ff8a9beb73fdefd847e274eb558c18b906b4f98
+      class_ids: [0]
+      score_thr: 0.3
+      box_mode: ellipse
+      device: cuda:0
+
+    - type: mmdet
+      name: faster_rcnn
+      repo_id: YangC777/LungNoduleAgent
+      revision: f49837be54935361660b0fd9104ba52c72859fe3
+      config_file: DetectionModel/faster_rcnn/faster_rcnn_r50_fpn_shenzhen.py
+      checkpoint_file: DetectionModel/faster_rcnn/faster_rcnn_r50_fpn_shenzhen.pth
+      checkpoint_sha256: fd514f7391ff6121d3d43cf00cc8013a71bfef420e14d1f9a032ff276ac8e0b2
+      class_ids: [0]
+      score_thr: 0.3
+      box_mode: ellipse
+      device: cuda:0
+
+    - type: mmdet
+      name: dino
+      repo_id: YangC777/LungNoduleAgent
+      revision: f49837be54935361660b0fd9104ba52c72859fe3
+      config_file: DetectionModel/dino/dino_r50_4scale_shenzhen.py
+      checkpoint_file: DetectionModel/dino/dino_r50_4scale_shenzhen.pth
+      checkpoint_sha256: 9bae793d81827fb54547e4f0b2ce8f2179c345bfbe85a84fc2572076acb00bd0
+      class_ids: [0]
+      score_thr: 0.3
+      box_mode: ellipse
+      device: cuda:0
+
+  clustering:
+    eps: 0.5
+    min_samples: 2
+    min_unique_experts: 2
+    binarize_threshold: 0.5
+
+  # An empty judge list runs the reproducible detector + clustering path
+  # without external VLM APIs.
+  judging_panel:
+    accept_threshold: 0.0
+    input_mode: overlay
+    judges: []

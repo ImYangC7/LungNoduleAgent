@@ -1,180 +1,179 @@
-# LungNoduleAgent: Collaborative Multi-Agent Lung Nodule Diagnosis
+# LungNoduleAgent
 
-> **AAAI 2026** — "LungNoduleAgent: A Collaborative Multi-Agent System for Precision Diagnosis of Lung Nodules"
-> [[arXiv](https://arxiv.org/abs/2511.21042)]
+Collaborative multi-agent system for precision diagnosis of lung nodules on
+CT scans. Re-implementation of the three-module clinical workflow proposed in
+[_LungNoduleAgent_ (Yang et al., arXiv:2511.21042)](https://arxiv.org/abs/2511.21042):
 
-![workflow](./static/workflow.jpg)
+```
+CT volume ──► ① Nodule Spotter ──► ② Simulated Radiologist ──► ③ Doctor Agent System ──► Final Diagnosis
+              Mixture of Experts     Focal Prompting + DAM        Medical GraphRAG +
+              + Mask Clustering      (localized CT report)        Multi-Agent Debate
+              + VLM Judging Panel
+```
 
-Classifies lung adenocarcinoma nodules into **AIS / MIA / IAC** through a four-stage pipeline — nodule detection, sizing, report generation, and multi-agent clinical debate — that mirrors how a real radiology team works.
+See `static/main_figure.jpg` for the full architecture diagram.
 
 ---
 
-## Quick Start
+## Modules
 
-### Path A — I have masks and reports (no GPU needed)
+| # | Module | Directory | Role |
+|---|---|---|---|
+| ① | **Nodule Spotter** | `nodule_spotter/` | Detects nodules on 2D slices. Multiple detection experts run in parallel; DBSCAN over `1 - IoU` groups overlapping masks; a VLM judging panel vetoes false positives via weighted `sign × confidence` voting. |
+| ② | **Simulated Radiologist** | `simulated_radiologist/` | Mask-conditioned region captioner. LLaVA-style VLM (SigLIP + Context Provider + LLaMA) fine-tuned on lung nodules, producing a localized CT report per `(image, mask)` pair. |
+| ③ | **Doctor Agent System** | `lung_agents/` | 3–5 heterogeneous specialist agents (Radiologist / Pathologist / Oncologist / …) debate over the image + CT report. Grounded on a Microsoft GraphRAG knowledge base built from IASLC / WHO / Lung-RADS guidelines. Consensus → final AIS / MIA / IAC diagnosis. |
+| — | Shared framework | `EasyAgent/` | ReAct / Tool / Sandbox agent scaffolding used by module ③ (and by the judging panel in ①). |
+| — | Private data | Not distributed | The private clinical images, annotations, and derived patient-level artifacts are not part of this repository. |
 
-```bash
-pip install litellm pyyaml httpx pillow numpy scipy scikit-image scikit-learn
-export OPENAI_API_KEY=sk-...
-cp config.single_model.yaml config.yaml
+---
 
-python main.py \
-  --config config.yaml \
-  --case-id P001 \
-  --image  /data/P001_ct.png \
-  --mask   /data/P001_mask.png \
-  --report "Part-solid ground-glass nodule in the right upper lobe, 12 mm." \
-  --gt-label MIA
+## Directory layout
+
+```
+lnagent/
+├── README.md                           (this file)
+├── .gitignore
+├── static/                              paper figures
+│
+├── EasyAgent/                          shared agent framework
+│
+├── nodule_spotter/                     ① Nodule Spotter
+│   ├── detectors/  {base,yolo,classical,placeholders}.py
+│   ├── moe.py          Mixture of Experts runner
+│   ├── clustering.py   DBSCAN over 1 - IoU
+│   ├── judging_panel.py  VLM consensus (sign × confidence)
+│   ├── pipeline.py     NoduleSpotter orchestrator
+│   └── evaluate_detection.py / train.py / main.py  CLIs
+│
+├── simulated_radiologist/              ② Simulated Radiologist
+│   ├── dam/                            model source (LLaVA + SigLIP + ContextProvider)
+│   ├── training/                       fine-tuning + batch inference + eval
+│   │   ├── production_infer.py         canonical bf16/greedy inference CLI
+│   │   ├── evaluate_finetuned.py       per-axis accuracy eval
+│   │   ├── train.py                    Tier-A/B/C fine-tuning entry
+│   │   └── lung_{train,eval_split,…}.jsonl  manifests
+│   ├── evaluation/                     upstream DAM DLC-Bench scripts
+│   └── dam_server.py                   OpenAI-compatible HTTP server
+│
+├── lung_agents/                        ③ Doctor Agent System
+│   ├── judge_agent.py / summary_agent.py
+│   ├── orchestrator.py                 debate loop (cross-talk / summary mode)
+│   ├── graphrag/                       Microsoft GraphRAG adapter
+│   ├── main.py                         main CLI
+│   ├── config.example.yaml             template (copy to config.yaml + fill in key)
+│   └── INSIGHTS.md                     experimental log: what works, what doesn't
+│
+└── data/                               user-provided data (gitignored)
 ```
 
-### Path B — CT images only (needs GPU for spotter + DAM)
+---
+
+## Quick start
+
+The three modules are independently runnable and can be composed end-to-end.
+
+### ① Nodule Spotter — released detector ensemble
+
+The public detector release contains RetinaNet, Faster R-CNN, and DINO
+inference checkpoints, available from the
+[Hugging Face DetectionModel release](https://huggingface.co/YangC777/LungNoduleAgent/tree/main/DetectionModel).
+The code uses an MoE-style parallel detector ensemble; it does not contain a
+learned sparse router.
+
+Install a PyTorch build appropriate for the target CUDA runtime, then:
 
 ```bash
-pip install litellm pyyaml httpx pillow numpy scipy scikit-image scikit-learn
-pip install torch torchvision transformers>=4.41.2 accelerate fastapi uvicorn
-huggingface-cli download nvidia/DAM-3B
+pip install -e ".[detection]"
 
-# Start the DAM report server (keep running in a separate terminal)
+python -m nodule_spotter.main \
+  --config nodule_spotter/configs/moe_detection_release.yaml \
+  --slices-dir /path/to/grayscale-ct-slices \
+  --out-dir outputs/moe-detection
+```
+
+The pinned Hugging Face artifacts are downloaded lazily on first inference.
+The default release configuration runs detectors sequentially to limit GPU
+memory use, filters all three models to nodule class `0`, and requires
+agreement from at least two distinct experts.
+
+Optional Ultralytics YOLO models can be supplied separately with
+`type: yolo`; no lung-nodule YOLO checkpoint is included in this release.
+
+### ② Simulated Radiologist — localized CT report generation
+
+Point at a fine-tuned DAM checkpoint (e.g. `dam_lung_pathology_v5/final`):
+
+```bash
+# Single sample — caption to stdout
+python simulated_radiologist/training/production_infer.py \
+    --model-path simulated_radiologist/checkpoints/dam_lung_pathology_v5/final \
+    --image P0001201-1.png --mask P0001201-1.png \
+    --images-dir shenzhen_processed/images --masks-dir shenzhen_processed/masks
+
+# Batch over a manifest
+python simulated_radiologist/training/production_infer.py \
+    --manifest  simulated_radiologist/training/lung_eval_split.jsonl \
+    --out-jsonl /tmp/v5_predictions.jsonl
+
+# OpenAI-compatible HTTP server (for downstream agents to query)
 python simulated_radiologist/dam_server.py \
-  --model-path nvidia/DAM-3B --conv-mode v1 --prompt-mode focal_prompt \
-  --port 8000 --workers 1
-
-cp config.example.yaml config.yaml
-# Edit config.yaml: fill in API keys under doctor.judges and spotter.panel
-
-python main.py --config config.yaml --case-id P001 \
-  --image /data/P001_ct.png --gt-label MIA
+    --model-path simulated_radiologist/checkpoints/dam_lung_pathology_v5/final \
+    --host 0.0.0.0 --port 8000
 ```
 
-### Path C — Batch evaluation from JSONL
+See `simulated_radiologist/training/README.md` and `TRAINING_NOTES.md` for the
+v2 → v6e3 experiment chain and the bf16/greedy lessons baked into the
+production script.
+
+### ③ Doctor Agent System — multi-agent debate
 
 ```bash
-# cases.jsonl — one case per line:
-# {"case_id":"P001","image_path":"...","mask_path":"...","caption":"report","label":"MIA"}
-# mask_path and caption are optional.
+cp lung_agents/config.example.yaml lung_agents/config.yaml
+# fill in api_base / api_key / model in config.yaml
 
-python main.py --config config.yaml --jsonl cases.jsonl --limit 100 --run-name exp_v1
+python -m lung_agents.main \
+    --mode mas \
+    --debate-style cross \
+    --max-rounds 4 --concurrency 8 --limit 100 \
+    --graphrag-backend msft \
+    --graphrag-workspace shenzhen_processed/lung_graphrag
 ```
 
-> **Note**: Nodule Spotter auto-skips when `--mask` is provided, regardless of the `spotter.enabled` setting.
+See `lung_agents/INSIGHTS.md` for the full ablation log — heterogeneous-model
+summary debate is the empirically strongest configuration (MIA recall
+0.077 → 0.308, overall 0.770 on 100 cases).
 
 ---
 
-## Architecture
+## Dependencies
 
-```
-CT image
-   │
-   ▼
-Stage 1 │ Nodule Spotter       MoE detectors + DBSCAN + VLM panel → mask PNG
-   │
-   ▼
-Stage 2 │ Nodule Sizer         Caliper + ellipse fit → long/short diameter
-   │
-   ▼
-Stage 3 │ Simulated Radiologist  NVIDIA DAM focal prompting → CT report
-   │                             (skipped if report provided)
-   ▼
-Stage 4 │ Doctor Agent System   3 specialist judges (Radiologist / Pathologist /
-         │                       Oncologist) debate via ReAct + optional GraphRAG
-         │                       Stop when ≥ ceil(N/2) agree
-         ▼
-     AIS | MIA | IAC  +  JSON trace
-```
+| Module | Minimal install |
+|---|---|
+| ① Nodule Spotter — classical only | `numpy`, `pillow`, `scikit-learn` |
+| ① Nodule Spotter — released MMDetection ensemble | `pip install -e ".[detection]"` after installing the appropriate PyTorch build |
+| ① Nodule Spotter — optional YOLO | `pip install -e ".[yolo]"` |
+| ② Simulated Radiologist | `torch`, `transformers`, `peft`, `pillow`; `fastapi + uvicorn` for the server |
+| ③ Doctor Agent System | `litellm`, `pyyaml`, `pandas`, `openpyxl`; optionally `graphrag`, `lancedb` |
 
-Each stage can be independently enabled/disabled in `config.yaml`.
-
----
-
-## Configuration
-
-Only one file is needed to run `main.py`:
-
-```bash
-cp config.example.yaml config.yaml      # full 3-model MAS config
-# — or —
-cp config.single_model.yaml config.yaml # single API key, fastest to start
-```
-
-Set API keys via environment variables (never write them to files):
-
-```bash
-export OPENAI_API_KEY=sk-...
-export ANTHROPIC_API_KEY=sk-ant-...
-```
-
-The three judges can each point to a different model and API endpoint:
-
-```yaml
-judges:
-  - role: radiologist
-    model: gpt-4o
-    api_base: https://api.openai.com/v1
-    api_key: ""
-  - role: pathologist
-    model: claude-sonnet-4-5
-    api_base: https://api.anthropic.com
-    api_key: ""
-  - role: oncologist
-    model: openai/Qwen2.5-VL-72B-Instruct
-    api_base: http://localhost:8000/v1
-    api_key: dummy
-```
-
-Key options: `doctor.mode` (`mas`/`single`), `doctor.debate_style` (`cross`/`summary`), `doctor.max_rounds`, `radiologist.enabled`, `spotter.enabled`, `sizer.pixel_spacing_cm`.
-
----
-
-## Output
-
-Each case produces a JSON trace:
-
-```jsonc
-{
-  "case_id": "P001",
-  "diagnosis": "MIA",
-  "rationale": "...",
-  "long_diameter_cm": 1.24,
-  "short_diameter_cm": 0.98,
-  "gt_label": "MIA",
-  "correct": true
-}
-```
-
-Batch runs also produce `_summary.json` with accuracy and a confusion matrix. With `verbose: true`, a full `*_conversation.json` is saved with each judge's reasoning.
-
----
-
-## Data & Evaluation
-
-- **Datasets**: Two private sets (1,616 / 386 axial 512×512 slices with masks, morphology attributes, and 3-way malignancy labels) and public LIDC-IDRI (1,018 cases with masks and 1–5 malignancy scores).
-- **Metrics**:
-  - CT reports: LLM-score (fluency/relevance/consistency/clinical rationality via GPT-4o) and LungDLC-score (attribute QA with positive/negative questions).
-  - Malignancy grading: Acc / F1.
-  - Detection: mAP / F1.
-
-![eval](./static/eval.jpg)
-
-## Main Results
-
-![table1](./static/table1.jpg)
-![table2](./static/table2.jpg)
-
-- Report generation: Highest LungDLC-score across three datasets (e.g., 83.5 on LIDC-IDRI), surpassing GPT-4o, Claude 3.7 Sonnet, Qwen2.5-VL, LLaVA, and medical VLMs.
-- Malignancy grading: Acc/F1 notably ahead (e.g., 89.1 / 87.1 on LIDC-IDRI), showing the value of region alignment and multi-round discussion for clinical reasoning.
+The shared `EasyAgent/` package is self-contained inside this repo — no pip
+install needed; the modules inject it into `sys.path` on startup.
 
 ---
 
 ## Citation
 
 ```bibtex
-@inproceedings{yang2026lungnoduleagent,
-  title={LungNoduleAgent: A Collaborative Multi-Agent System for Precision Diagnosis of Lung Nodules},
-  author={Yang, Cheng and Jin, Hui and Yu, Xinlei and Wang, Zhipeng and Liu, Yaoqun and Fan, Fenglei and Lei, Dajiang and Jia, Gangyong and Wang, Changmiao and Ge, Ruiquan},
-  booktitle={Proceedings of the AAAI Conference on Artificial Intelligence},
-  volume={40},
-  number={35},
-  pages={29793--29801},
-  year={2026}
+@article{yang2025lungnoduleagent,
+  title  = {LungNoduleAgent: A Collaborative Multi-Agent System for Precision Diagnosis of Lung Nodules},
+  author = {Yang, Cheng and Jin, Hui and Yu, Xinlei and Wang, Zhipeng and
+            Liu, Yaoqun and Fan, Fenglei and Lei, Dajiang and Jia, Gangyong and
+            Wang, Changmiao and Ge, Ruiquan},
+  journal= {arXiv preprint arXiv:2511.21042},
+  year   = {2025}
 }
 ```
+
+The Simulated Radiologist module builds on NVIDIA's
+[Describe Anything Model](https://github.com/NVlabs/describe-anything) (DAM,
+Apache 2.0); see `simulated_radiologist/LICENSE` and `README.md` for
+upstream attribution.

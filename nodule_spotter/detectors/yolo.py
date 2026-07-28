@@ -18,7 +18,7 @@ the same coordinate frame as the input.
 from __future__ import annotations
 
 import logging
-from typing import Literal
+from typing import Literal, Sequence
 
 import numpy as np
 
@@ -56,6 +56,9 @@ class YoloNoduleDetector(BaseDetector):
     device :
         ``"cpu"`` / ``"cuda"`` / ``"cuda:0"`` / ``None`` (let Ultralytics
         decide).
+    class_ids :
+        Detection class IDs to retain. Defaults to the released nodule class
+        convention, class ``0``. Pass ``None`` to retain every class.
     """
 
     def __init__(
@@ -67,6 +70,7 @@ class YoloNoduleDetector(BaseDetector):
         max_det: int = 50,
         box_mode: BoxMode = "rect",
         device: str | None = None,
+        class_ids: Sequence[int] | None = (0,),
     ):
         self.name = name
         self.weights_path = weights_path
@@ -75,6 +79,9 @@ class YoloNoduleDetector(BaseDetector):
         self.max_det = max_det
         self.box_mode = box_mode
         self.device = device
+        self.class_ids = (
+            None if class_ids is None else frozenset(int(value) for value in class_ids)
+        )
         self._model = None  # lazy — see warmup()
 
     def warmup(self) -> None:
@@ -117,6 +124,12 @@ class YoloNoduleDetector(BaseDetector):
                 continue
             xyxy = boxes.xyxy.cpu().numpy()       # (N, 4)
             conf = boxes.conf.cpu().numpy()       # (N,)
+            labels = boxes.cls.cpu().numpy() if boxes.cls is not None else None
+            if self.class_ids is not None and labels is None:
+                raise ValueError(
+                    "Ultralytics result has no class labels, but class_ids "
+                    "filtering is enabled."
+                )
             # If the model carries segmentation masks (e.g. YOLOv8-seg),
             # prefer those — they match GT shape much better than a box.
             seg = getattr(res, "masks", None)
@@ -124,6 +137,9 @@ class YoloNoduleDetector(BaseDetector):
             if seg is not None and seg.data is not None:
                 seg_arr = seg.data.cpu().numpy()  # (N, H', W') in model-res
             for i, (x1, y1, x2, y2) in enumerate(xyxy):
+                label = int(labels[i]) if labels is not None else None
+                if self.class_ids is not None and label not in self.class_ids:
+                    continue
                 if seg_arr is not None and i < seg_arr.shape[0]:
                     mask = _resize_binary(seg_arr[i], (H, W))
                 else:
@@ -131,7 +147,12 @@ class YoloNoduleDetector(BaseDetector):
                 if mask.sum() == 0:
                     continue
                 proposals.append(
-                    DetectorProposal(mask=mask, confidence=float(conf[i]))
+                    DetectorProposal(
+                        mask=mask,
+                        confidence=float(conf[i]),
+                        label=label,
+                        bbox=(float(x1), float(y1), float(x2), float(y2)),
+                    )
                 )
         return proposals
 
@@ -192,7 +213,7 @@ def _resize_binary(mask: np.ndarray, target_shape: tuple[int, int]) -> np.ndarra
     """Nearest-neighbor resize of a binary mask to ``target_shape``."""
     from PIL import Image
     m = (np.asarray(mask) > 0.5).astype(np.uint8) * 255
-    pil = Image.fromarray(m, mode="L").resize(
+    pil = Image.fromarray(m).resize(
         (target_shape[1], target_shape[0]), resample=Image.NEAREST,
     )
     return (np.array(pil) > 0).astype(np.uint8)
