@@ -11,4 +11,4 @@ model = dict(
             out_channels=256,
             featmap_strides=[4, 8, 16, 32])))
 
-work_dir = '/data3/wangchangmiao/jinhui/lnagent/nodule_spotter_run/shenzhen-dcnv2'
+work_dir = 'outputs/shenzhen-dcnv2'

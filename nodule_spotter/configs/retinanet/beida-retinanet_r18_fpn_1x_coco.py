@@ -18,4 +18,4 @@ optim_wrapper = dict(
 # USER SHOULD NOT CHANGE ITS VALUES.
 # base_batch_size = (8 GPUs) x (2 samples per GPU)
 # auto_scale_lr = dict(base_batch_size=16)
-work_dir = '/data3/wangchangmiao/jinhui/lnagent/nodule_spotter_run/beida-retinanet'
+work_dir = 'outputs/beida-retinanet'

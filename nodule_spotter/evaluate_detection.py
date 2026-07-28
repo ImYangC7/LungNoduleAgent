@@ -155,6 +155,7 @@ def build_inferencers(args: argparse.Namespace) -> list:
         score_thr=args.score_thr,
         box_mode=args.box_mode,
         device=args.device,
+        class_ids=args.class_ids,
     )
 
 
@@ -261,10 +262,15 @@ async def run(args: argparse.Namespace) -> None:
         inf.warmup()
 
     spotter = NoduleSpotter(
-        moe=MixtureOfExperts(inferencers),
+        moe=MixtureOfExperts(
+            inferencers,
+            max_concurrency=args.max_concurrency,
+            fail_fast=not args.allow_partial_experts,
+        ),
         clusterer=MaskClusterer(
             eps=args.cluster_eps,
             min_samples=args.cluster_min_samples,
+            min_unique_experts=args.cluster_min_unique_experts,
         ),
         panel=None,
         max_masks=args.max_masks,
@@ -365,11 +371,26 @@ def parse_args() -> argparse.Namespace:
     )
 
     p.add_argument("--score-thr", type=float, default=0.3)
+    p.add_argument(
+        "--class-id",
+        dest="class_ids",
+        action="append",
+        type=int,
+        default=None,
+        help="Accepted class ID. Repeat for multiple classes (default: 0).",
+    )
     p.add_argument("--box-mode",  choices=("rect", "ellipse"), default="rect")
     p.add_argument("--device",    default="cuda:0")
+    p.add_argument("--max-concurrency", type=int, default=1)
+    p.add_argument(
+        "--allow-partial-experts",
+        action="store_true",
+        help="Continue after an expert fails. Default is fail-fast.",
+    )
 
     p.add_argument("--cluster-eps",         type=float, default=0.5)
     p.add_argument("--cluster-min-samples", type=int,   default=1)
+    p.add_argument("--cluster-min-unique-experts", type=int, default=1)
 
     p.add_argument("--iou-threshold",    type=float, default=0.1)
     p.add_argument("--limit",            type=int,   default=None)
@@ -384,6 +405,8 @@ def parse_args() -> argparse.Namespace:
     )
 
     args = p.parse_args()
+    if args.class_ids is None:
+        args.class_ids = [0]
     # 0 → unlimited (NoduleSpotter treats None/<=0 as no cap)
     if args.max_masks == 0:
         args.max_masks = None

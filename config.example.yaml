@@ -29,6 +29,7 @@ stages:
   # detectors: run in parallel; results are merged via DBSCAN clustering.
   #   type: classical  — blob-based detector, no weights or GPU needed (default)
   #   type: yolo       — YOLOv5/v8/v11 checkpoint; requires: pip install ultralytics
+  #   type: mmdet      — local config/checkpoint or pinned Hugging Face artifacts
   #   type: custom     — any importable class; add class + constructor kwargs
   #
   # panel: VLM judge that scores each cluster and filters false positives.
@@ -39,9 +40,21 @@ stages:
       - type: classical
       # - type: yolo
       #   weights_path: /path/to/yolo_lung.pt
+      # - type: mmdet
+      #   name: dino
+      #   repo_id: YangC777/LungNoduleAgent
+      #   revision: f49837be54935361660b0fd9104ba52c72859fe3
+      #   config_file: DetectionModel/dino/dino_r50_4scale_shenzhen.py
+      #   checkpoint_file: DetectionModel/dino/dino_r50_4scale_shenzhen.pth
+      #   checkpoint_sha256: 9bae793d81827fb54547e4f0b2ce8f2179c345bfbe85a84fc2572076acb00bd0
+      #   class_ids: [0]
+    max_concurrency: 1
+    fail_fast: true
     cluster_eps: 0.5
-    cluster_min_samples: 2
+    cluster_min_samples: 1
+    cluster_min_unique_experts: 1
     iou_threshold: 0.3
+    max_masks: 1
     panel:
       model: gpt-4o
       api_base: https://api.openai.com/v1

@@ -1,6 +1,6 @@
 # dataset settings
 dataset_type = 'CocoDataset'
-data_root = '/data3/wangchangmiao/jinhui/lnagent/shenzhen_coco/'
+data_root = 'data/shenzhen_coco/'
 
 # Example to use different file client
 # Method 1: simply set the data root and let the file I/O module
@@ -48,7 +48,7 @@ train_dataloader = dict(
         data_root=data_root,
         metainfo=metainfo,
         ann_file='instances_train.json',
-        data_prefix=dict(img='/data3/wangchangmiao/jinhui/lnagent/shenzhen_processed/images'),
+        data_prefix=dict(img='data/shenzhen_processed/images'),
         filter_cfg=dict(filter_empty_gt=True, min_size=32),
         pipeline=train_pipeline,
         backend_args=backend_args))
@@ -63,7 +63,7 @@ val_dataloader = dict(
         data_root=data_root,
         metainfo=metainfo,
         ann_file='instances_val.json',
-        data_prefix=dict(img='/data3/wangchangmiao/jinhui/lnagent/shenzhen_processed/images'),
+        data_prefix=dict(img='data/shenzhen_processed/images'),
         test_mode=True,
         pipeline=test_pipeline,
         backend_args=backend_args))
@@ -90,7 +90,7 @@ test_dataloader = dict(
         data_root=data_root,
         metainfo=metainfo,
         ann_file=data_root + 'instances_test.json',
-        data_prefix=dict(img='/data3/wangchangmiao/jinhui/lnagent/shenzhen_processed/images'),
+        data_prefix=dict(img='data/shenzhen_processed/images'),
         test_mode=True,
         pipeline=test_pipeline))
 test_evaluator = dict(
@@ -98,4 +98,4 @@ test_evaluator = dict(
     metric='bbox',
     format_only=False,
     ann_file=data_root + 'instances_test.json',
-    outfile_prefix='/data3/wangchangmiao/jinhui/lnagent/nodule_spotter_run/shenzhen_test')
+    outfile_prefix='outputs/shenzhen_test')
