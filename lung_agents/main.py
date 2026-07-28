@@ -166,12 +166,13 @@ def build_judges(
             model=_new_model(pathologist_model, temperature=0.0),
             extra_instructions=(
                 "Map radiology findings to histology using STRUCTURED_FACTS "
-                "and the Stage-I classifier prior as the default starting "
-                "point. Override the prior only with clear image evidence "
+                "and the Stage-I classifier prior (when present) as the "
+                "default starting point. Override the prior only with clear "
+                "image evidence "
                 "(visible solid core, frank invasive morphology) — never "
                 "because of a memorised density rule table.\n"
                 "In Drivers cite STRUCTURED_FACTS fields (density, soft_signs, "
-                "stage1 prior), not R1/R2/R4 labels.\n"
+                "stage1 prior when present), not R1/R2/R4 labels.\n"
                 "SIZE POLICY: use STRUCTURED_FACTS diameters when present; "
                 "never invent millimetre sizes. Soft signs never "
                 "upgrade pure_ground_glass to IAC. Discriminate all three "
@@ -190,7 +191,7 @@ def build_judges(
                 "You are the sensitivity voice for the IAC end of the "
                 "spectrum. SIZE POLICY: use STRUCTURED_FACTS diameters when "
                 "present; never invent millimetre "
-                "sizes. Prefer the Stage-I prior unless the image shows a "
+                "sizes. Prefer the Stage-I prior when present unless the image shows a "
                 "clear solid core or frank invasive morphology the scaffold "
                 "under-called. Never escalate pure_ground_glass to IAC on "
                 "soft signs alone. You may respectfully disagree with other "
@@ -389,6 +390,7 @@ async def run_dataset(args: argparse.Namespace) -> None:
         use_scaffold=args.use_scaffold,
         estimate_solid_from_mask=args.scaffold_solid_from_mask,
         include_size=args.include_size,
+        use_stage1_classifier_prior=not getattr(args, "no_stage1_prior", False),
     )
     print(f"GT cases loaded: {dataset.gt_size}")
     print(
@@ -543,12 +545,17 @@ async def run_dataset(args: argparse.Namespace) -> None:
 
     cases = list(dataset.iter_cases(limit=args.limit))
     print(f"Cases to run: {len(cases)}")
-    # Offline Stage-I quality report (no LLM).
-    for c in cases:
-        accumulate_scaffold_eval(scaffold_stats, c.scaffold, c.gt_label)
-    if args.use_scaffold and scaffold_stats.n:
-        print(scaffold_stats.format_report())
-        print()
+    # Offline scaffold quality report (no LLM).
+    # If --no-stage1-prior is set, we skip label-prior evaluation entirely.
+    label_prior_enabled = not getattr(args, "no_stage1_prior", False)
+    if args.use_scaffold and label_prior_enabled:
+        for c in cases:
+            accumulate_scaffold_eval(
+                scaffold_stats, c.scaffold, c.gt_label
+            )
+        if scaffold_stats.n:
+            print(scaffold_stats.format_report())
+            print()
 
     sem = asyncio.Semaphore(max(1, args.concurrency))
 
@@ -762,6 +769,14 @@ def parse_args() -> argparse.Namespace:
         dest="scaffold_solid_from_mask",
         action="store_false",
         help="Disable mask-based solid-component estimate (default).",
+    )
+    p.add_argument(
+        "--no-stage1-prior",
+        dest="no_stage1_prior",
+        action="store_true",
+        default=False,
+        help="Disable all premature AIS/MIA/IAC priors in STRUCTURED_FACTS "
+        "(Stage-I ML classifier and R1/R2/R4 suggested labels; ablation).",
     )
     p.add_argument(
         "--decision-axis-kb",

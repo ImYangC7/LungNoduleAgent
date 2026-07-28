@@ -44,7 +44,8 @@ class ScaffoldEvalStats:
 
     def format_report(self) -> str:
         lines = [
-            "Scaffold / Stage-I clinical metrics",
+            "Scaffold / label-prior clinical metrics "
+            "(Stage-I clf or R1/R2/R4; all NONE if --no-stage1-prior)",
             f"  cases                 : {self.n}",
             f"  rule agrees with GT   : {self.rule_agree_gt}/{self.n}"
             f" = {self.rule_agree_gt / self.n if self.n else 0:.3f}",

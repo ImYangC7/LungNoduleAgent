@@ -5,7 +5,11 @@ JSONL rows (from DAM / with_size builds) look like::
     {"image": "...", "mask": "...", "caption": "...",
      "long_diameter_cm": 0.8, "short_diameter_cm": 0.6, ...}
 
-or production_infer outputs with ``pred`` instead of ``caption``.
+or ``production_infer`` outputs that keep the GT ``caption`` and add ``pred``.
+
+Report text priority for Stage-III: ``pred`` → ``caption`` → ``report``.
+End-to-end runs therefore use the DAM-generated report when present; GT-only
+JSONL (no ``pred``) still falls back to ``caption``.
 
 When ``include_size=True`` (default), diameters from JSONL fields and/or
 size sentences are kept in the report and scaffold for Stage-III.
@@ -64,6 +68,7 @@ class LungDataset:
         use_scaffold: bool = True,
         estimate_solid_from_mask: bool = False,
         include_size: bool = True,
+        use_stage1_classifier_prior: bool = True,
     ):
         self._jsonl_path = Path(jsonl_path)
         self._image_root = Path(image_root)
@@ -72,6 +77,7 @@ class LungDataset:
         self._use_scaffold = use_scaffold
         self._estimate_solid_from_mask = estimate_solid_from_mask
         self._include_size = include_size
+        self._use_stage1_classifier_prior = use_stage1_classifier_prior
         self._gt: dict[str, str] = {}
         self._gt_lower: dict[str, str] = {}
         self._load_gt()
@@ -127,7 +133,7 @@ class LungDataset:
             )
 
             raw_text = str(
-                raw.get("caption") or raw.get("pred") or raw.get("report") or ""
+                raw.get("pred") or raw.get("caption") or raw.get("report") or ""
             ).strip()
             if self._include_size:
                 report = raw_text
@@ -148,6 +154,7 @@ class LungDataset:
                     short_diameter_cm=sd if self._include_size else None,
                     estimate_solid_from_mask=self._estimate_solid_from_mask,
                     include_size=self._include_size,
+                    use_stage1_classifier_prior=self._use_stage1_classifier_prior,
                 )
 
             yield LungCase(

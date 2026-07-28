@@ -70,8 +70,9 @@ Thought: <what you currently believe and what you still need to inspect>
 Observation: <features from STRUCTURED_FACTS first, then any compatible
              details from the report/image>
 Evidence: <optional; only if you called graphrag_search — else write "none">
-Reasoning: <how STRUCTURED_FACTS + Stage-I prior map onto AIS / MIA / IAC
-           from your specialty; revise prior only with clear image evidence>
+Reasoning: <how STRUCTURED_FACTS (and Stage-I prior when present) map onto
+           AIS / MIA / IAC from your specialty; revise prior only with
+           clear image evidence>
 Drivers:
   - field: <scaffold field name>, value: <value>, note: <brief reason>
   - field: …, value: …, note: …
@@ -83,9 +84,10 @@ Strict rules:
     are not listed. Cite those sizes in Drivers when they affect the label.
   * If [STRUCTURED_FACTS — HARD CONSTRAINTS] is present, density,
     diameters (when listed), soft signs, absences, and the Stage-I
-    classifier prior are authoritative facts — never invent or overwrite
-    them. Prefer the Stage-I prior as the default label; revise only if
-    the image clearly contradicts it.
+    classifier prior (when present) are authoritative facts — never
+    invent or overwrite them. Prefer the Stage-I prior as the default
+    label only when it is shown; otherwise rely on STRUCTURED_FACTS and
+    the image evidence.
   * Do NOT apply memorised R1/R1b/R2/R4 decision-rule tables, and do not
     cite those rule IDs in Drivers.
   * Soft signs must NOT upgrade pure_ground_glass to IAC, and must NOT

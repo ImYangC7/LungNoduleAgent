@@ -31,7 +31,8 @@ structured summary that:
   4. Imaging disagreement — features that differ and which class each side
      reads them as.
   5. Decision drivers — prefer CAUSAL_DRIVERS (high |τ| fields) when present;
-     otherwise the 2-3 strongest STRUCTURED_FACTS fields / Stage-I prior. If
+     otherwise the 2-3 strongest STRUCTURED_FACTS fields / Stage-I prior
+     (when present). If
      soft_sign_overcall_risk is True, explicitly warn judges not to upgrade
      pure_ground_glass to IAC on soft signs alone.
   6. Suggested questions — what each agent should re-examine next round.
@@ -40,8 +41,8 @@ Keep the summary under 350 words. It will be fed verbatim to every judge
 agent as additional context for the next round, so be information-dense
 and avoid filler. Do NOT pick a winning class yourself — the judges decide.
 When STRUCTURED_FACTS are present, treat them as authoritative.
-Prefer the Stage-I classifier prior when agents disagree without new image
-evidence. Do not invoke memorised R1/R2/R4 rule tables.
+Prefer the Stage-I classifier prior when it is shown AND agents disagree
+without new image evidence. Do not invoke memorised R1/R2/R4 rule tables.
 When CAUSAL_DRIVERS are present, treat correlational soft signs as
 supporting only unless a density intervention also flips the class.
 """

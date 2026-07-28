@@ -59,6 +59,9 @@ class StructuredNoduleScaffold:
     mask_solid_gap: float | None = None
     stage1_label: str | None = None
     stage1_proba: dict[str, float] = field(default_factory=dict)
+    # When False (--no-stage1-prior), do not emit any AIS/MIA/IAC prior
+    # (neither the ML classifier nor the R1/R2/R4 hand-rule fallback).
+    allow_label_prior: bool = True
 
     # ── derived helpers ────────────────────────────────────────────────
 
@@ -70,8 +73,12 @@ class StructuredNoduleScaffold:
         """Map scaffold → (label, rule_id).
 
         Prefer the train-fit Stage-I classifier when available; fall back to
-        R1/R1b/R2/R4 hand rules.
+        R1/R1b/R2/R4 hand rules. Disabled entirely when allow_label_prior
+        is False (ablation: no premature classification).
         """
+        if not self.allow_label_prior:
+            return None, "label_prior_disabled"
+
         if self.stage1_label in ("AIS", "MIA", "IAC"):
             conf = 0.0
             if self.stage1_proba:
@@ -212,7 +219,12 @@ class StructuredNoduleScaffold:
 
         suggested, rule = self.suggested_rule()
         lines.append("")
-        if self.stage1_label and self.stage1_proba:
+        if not self.allow_label_prior:
+            lines.append(
+                "  Label prior: disabled (ablation). Do not assume AIS/MIA/IAC "
+                "from density rules; decide from STRUCTURED_FACTS + image."
+            )
+        elif self.stage1_label and self.stage1_proba:
             parts = ", ".join(
                 f"{k}={self.stage1_proba.get(k, 0):.2f}"
                 for k in ("AIS", "MIA", "IAC")
@@ -234,8 +246,13 @@ class StructuredNoduleScaffold:
             )
         lines.append(
             "Do NOT apply memorised R1/R1b/R2/R4 decision-rule tables. "
-            "Cite STRUCTURED_FACTS fields and the Stage-I prior in Drivers; "
-            "never invent size numbers."
+            "Cite STRUCTURED_FACTS fields"
+            + (
+                " and the Stage-I prior in Drivers; "
+                if self.allow_label_prior
+                else " in Drivers; "
+            )
+            + "never invent size numbers."
         )
         if self.notes:
             lines.append("")
@@ -621,6 +638,7 @@ def build_scaffold(
     tabular_text: str | None = None,
     estimate_solid_from_mask: bool = False,
     include_size: bool = True,
+    use_stage1_classifier_prior: bool = True,
 ) -> StructuredNoduleScaffold:
     """Assemble a scaffold from the free-text report (+ optional mask).
 
@@ -733,29 +751,38 @@ def build_scaffold(
 
     stage1_label: str | None = None
     stage1_proba: dict[str, float] = {}
-    try:
-        from lung_agents.stage1_classifier import feature_vector, predict_proba_from_features
-
-        feats = feature_vector(
-            text_density=text_density,
-            soft_signs=soft,
-            absences=absences,
-            mask_frac=mask_frac_f,
-            mask_gap=mask_gap,
-        )
-        pred = predict_proba_from_features(feats)
-        if pred is not None:
-            stage1_label = pred.label
-            stage1_proba = dict(pred.proba)
-            sources.append("stage1_classifier")
-            notes.append(
-                f"stage1 classifier prior={stage1_label} "
-                f"(AIS={stage1_proba.get('AIS', 0):.2f}, "
-                f"MIA={stage1_proba.get('MIA', 0):.2f}, "
-                f"IAC={stage1_proba.get('IAC', 0):.2f})"
+    if use_stage1_classifier_prior:
+        try:
+            from lung_agents.stage1_classifier import (
+                feature_vector,
+                predict_proba_from_features,
             )
-    except Exception as exc:  # noqa: BLE001 — classifier is optional
-        notes.append(f"stage1 classifier unavailable: {type(exc).__name__}")
+
+            feats = feature_vector(
+                text_density=text_density,
+                soft_signs=soft,
+                absences=absences,
+                mask_frac=mask_frac_f,
+                mask_gap=mask_gap,
+            )
+            pred = predict_proba_from_features(feats)
+            if pred is not None:
+                stage1_label = pred.label
+                stage1_proba = dict(pred.proba)
+                sources.append("stage1_classifier")
+                notes.append(
+                    f"stage1 classifier prior={stage1_label} "
+                    f"(AIS={stage1_proba.get('AIS', 0):.2f}, "
+                    f"MIA={stage1_proba.get('MIA', 0):.2f}, "
+                    f"IAC={stage1_proba.get('IAC', 0):.2f})"
+                )
+        except Exception as exc:  # noqa: BLE001 — classifier is optional
+            notes.append(f"stage1 classifier unavailable: {type(exc).__name__}")
+    else:
+        notes.append(
+            "label prior disabled (ablation): no stage1 classifier "
+            "and no R1/R2/R4 suggested label"
+        )
 
     return StructuredNoduleScaffold(
         case_id=case_id,
@@ -774,6 +801,7 @@ def build_scaffold(
         mask_solid_gap=mask_gap,
         stage1_label=stage1_label,
         stage1_proba=stage1_proba,
+        allow_label_prior=use_stage1_classifier_prior,
     )
 
 
