@@ -81,6 +81,7 @@ def build_judges(
     settings: Settings,
     model_names: list[str] | None = None,
     with_graphrag_tool: bool = True,
+    rag_only: bool = False,
 ) -> list[JudgeAgent]:
     """Three specialty agents — heterogeneous-model edition.
 
@@ -94,6 +95,9 @@ def build_judges(
     Each id is routed through ``settings.judge`` (same gateway / key),
     only the model field is overridden. Defaults to a confirmed-working
     cross-vendor lineup on the deepwisdom gateway.
+
+    When ``rag_only=True``, judges get report + image + GraphRAG only
+    (no STRUCTURED_FACTS / Stage-I / hand-rule prompt content).
     """
     if not model_names:
         model_names = [
@@ -130,9 +134,73 @@ def build_judges(
     # every judge wastes one turn calling graphrag_search just to learn the
     # KB is unconfigured — and that empty-content + tool_call assistant
     # message is exactly what trips Bedrock-routed Claude.
-    common_kwargs: dict[str, Any] = {}
+    common_kwargs: dict[str, Any] = {"rag_only": rag_only}
     if not with_graphrag_tool:
         common_kwargs["tools"] = []
+
+    if rag_only:
+        rad_extra = (
+            "Use the report, the CT image, and graphrag_search. "
+            "Discriminate AIS / MIA / IAC — do not collapse to one class."
+        )
+        path_extra = (
+            "Map radiology findings to histology using the report, image, "
+            "and GraphRAG evidence. Discriminate all three classes."
+        )
+        onc_extra = (
+            "Focus on correctly identifying more advanced lesions when the "
+            "report/image/RAG support it. Discriminate all three classes."
+        )
+        pulm_extra = (
+            "Weigh the report wording and GraphRAG evidence; discriminate "
+            "AIS / MIA / IAC."
+        )
+    else:
+        rad_extra = (
+            "Anchor on STRUCTURED_FACTS + the Stage-I classifier prior "
+            "(when shown). The prior is calibrated on train — keep it "
+            "unless the image clearly contradicts it.\n"
+            "Read density / solid presence / soft signs as imaging "
+            "context, not as hard decision rules. Soft signs alone must "
+            "never force IAC on pure_ground_glass.\n"
+            "SIZE POLICY: use long/short diameter from STRUCTURED_FACTS "
+            "when present; never invent mm/cm.\n"
+            "Discriminate AIS / MIA / IAC — do not collapse to one class."
+        )
+        path_extra = (
+            "Map radiology findings to histology using STRUCTURED_FACTS "
+            "and the Stage-I classifier prior (when present) as the "
+            "default starting point. Override the prior only with clear "
+            "image evidence "
+            "(visible solid core, frank invasive morphology) — never "
+            "because of a memorised density rule table.\n"
+            "In Drivers cite STRUCTURED_FACTS fields (density, soft_signs, "
+            "stage1 prior when present), not R1/R2/R4 labels.\n"
+            "SIZE POLICY: use STRUCTURED_FACTS diameters when present; "
+            "never invent millimetre sizes. Soft signs never "
+            "upgrade pure_ground_glass to IAC. Discriminate all three "
+            "classes."
+        )
+        onc_extra = (
+            "You are the sensitivity voice for the IAC end of the "
+            "spectrum. SIZE POLICY: use STRUCTURED_FACTS diameters when "
+            "present; never invent millimetre "
+            "sizes. Prefer the Stage-I prior when present unless the image shows a "
+            "clear solid core or frank invasive morphology the scaffold "
+            "under-called. Never escalate pure_ground_glass to IAC on "
+            "soft signs alone. You may respectfully disagree with other "
+            "judges when imaging supports a higher-grade reading."
+        )
+        pulm_extra = (
+            "Use the report's own hedging as a signal: a report "
+            "that describes the lesion as 'GGN', 'lepidic' or "
+            "'indolent-appearing' should pull you toward AIS/MIA; "
+            "a report using 'mass', 'invasive-appearing' or "
+            "'consolidation' pulls you toward IAC. Prevalence "
+            "prior: in mixed CT screening cohorts AIS:MIA:IAC is "
+            "roughly 1:1:2, so do not default to IAC for every "
+            "ambiguous case. Be the calibrated voice."
+        )
 
     judges: list[JudgeAgent] = [
         JudgeAgent(
@@ -144,17 +212,7 @@ def build_judges(
                 "image does not clearly support it"
             ),
             model=_new_model(radiologist_model, temperature=0.1),
-            extra_instructions=(
-                "Anchor on STRUCTURED_FACTS + the Stage-I classifier prior "
-                "(when shown). The prior is calibrated on train — keep it "
-                "unless the image clearly contradicts it.\n"
-                "Read density / solid presence / soft signs as imaging "
-                "context, not as hard decision rules. Soft signs alone must "
-                "never force IAC on pure_ground_glass.\n"
-                "SIZE POLICY: use long/short diameter from STRUCTURED_FACTS "
-                "when present; never invent mm/cm.\n"
-                "Discriminate AIS / MIA / IAC — do not collapse to one class."
-            ),
+            extra_instructions=rad_extra,
             **common_kwargs,
         ),
         JudgeAgent(
@@ -164,20 +222,7 @@ def build_judges(
                 "radiology-to-histology mapping by the book"
             ),
             model=_new_model(pathologist_model, temperature=0.0),
-            extra_instructions=(
-                "Map radiology findings to histology using STRUCTURED_FACTS "
-                "and the Stage-I classifier prior (when present) as the "
-                "default starting point. Override the prior only with clear "
-                "image evidence "
-                "(visible solid core, frank invasive morphology) — never "
-                "because of a memorised density rule table.\n"
-                "In Drivers cite STRUCTURED_FACTS fields (density, soft_signs, "
-                "stage1 prior when present), not R1/R2/R4 labels.\n"
-                "SIZE POLICY: use STRUCTURED_FACTS diameters when present; "
-                "never invent millimetre sizes. Soft signs never "
-                "upgrade pure_ground_glass to IAC. Discriminate all three "
-                "classes."
-            ),
+            extra_instructions=path_extra,
             **common_kwargs,
         ),
         JudgeAgent(
@@ -187,16 +232,7 @@ def build_judges(
                 "the more advanced lesions"
             ),
             model=_new_model(oncologist_model, temperature=0.4),
-            extra_instructions=(
-                "You are the sensitivity voice for the IAC end of the "
-                "spectrum. SIZE POLICY: use STRUCTURED_FACTS diameters when "
-                "present; never invent millimetre "
-                "sizes. Prefer the Stage-I prior when present unless the image shows a "
-                "clear solid core or frank invasive morphology the scaffold "
-                "under-called. Never escalate pure_ground_glass to IAC on "
-                "soft signs alone. You may respectfully disagree with other "
-                "judges when imaging supports a higher-grade reading."
-            ),
+            extra_instructions=onc_extra,
             **common_kwargs,
         ),
     ]
@@ -215,16 +251,7 @@ def build_judges(
                     "and bring a calibrated clinical prior"
                 ),
                 model=_new_model(pulmonologist_model, temperature=0.2),
-                extra_instructions=(
-                    "Use the report's own hedging as a signal: a report "
-                    "that describes the lesion as 'GGN', 'lepidic' or "
-                    "'indolent-appearing' should pull you toward AIS/MIA; "
-                    "a report using 'mass', 'invasive-appearing' or "
-                    "'consolidation' pulls you toward IAC. Prevalence "
-                    "prior: in mixed CT screening cohorts AIS:MIA:IAC is "
-                    "roughly 1:1:2, so do not default to IAC for every "
-                    "ambiguous case. Be the calibrated voice."
-                ),
+                extra_instructions=pulm_extra,
                 **common_kwargs,
             )
         )
@@ -364,6 +391,13 @@ async def run_dataset(args: argparse.Namespace) -> None:
     print(settings.describe())
     print()
 
+    # --rag-only keeps bare prompts; extras stay off unless separately enabled.
+    if getattr(args, "rag_only", False):
+        args.use_scaffold = False
+        args.causal_explain = False
+        args.stage1_prior = False
+        args.decision_axis_kb = False
+
     # Resolve relative paths against the *launch* cwd BEFORE GraphRAG loads.
     # microsoft graphrag.config.load_config() silently chdirs into the
     # workspace, so a later Path(out_dir).resolve() would land under
@@ -390,16 +424,23 @@ async def run_dataset(args: argparse.Namespace) -> None:
         use_scaffold=args.use_scaffold,
         estimate_solid_from_mask=args.scaffold_solid_from_mask,
         include_size=args.include_size,
-        use_stage1_classifier_prior=not getattr(args, "no_stage1_prior", False),
+        use_stage1_classifier_prior=bool(
+            args.use_scaffold and getattr(args, "stage1_prior", False)
+        ),
     )
     print(f"GT cases loaded: {dataset.gt_size}")
     print(
         f"Scaffold    : "
         f"{'ON' if args.use_scaffold else 'OFF'}"
+        f"  stage1_prior="
+        f"{'ON' if getattr(args, 'stage1_prior', False) else 'OFF'}"
         f"  solid_from_mask="
         f"{'ON' if args.scaffold_solid_from_mask else 'OFF'}"
         f"  include_size={'ON' if args.include_size else 'OFF'}"
     )
+    bare_prompts = (not args.use_scaffold) or getattr(args, "rag_only", False)
+    if bare_prompts:
+        print("Judge prompts: bare (report + image [+ GraphRAG if enabled])")
     print(
         f"Causal explain: "
         f"{'ON' if args.causal_explain else 'OFF'}  "
@@ -483,7 +524,10 @@ async def run_dataset(args: argparse.Namespace) -> None:
             # Summary agent only needed in 'summary' debate style; build
             # it lazily so 'cross' mode pays no extra setup cost.
             sa = (
-                SummaryAgent(settings.summary.litellm_model())
+                SummaryAgent(
+                    settings.summary.litellm_model(),
+                    rag_only=bare_prompts,
+                )
                 if args.debate_style == "summary"
                 else None
             )
@@ -492,6 +536,7 @@ async def run_dataset(args: argparse.Namespace) -> None:
                     settings,
                     model_names=judge_models,
                     with_graphrag_tool=with_graphrag_tool,
+                    rag_only=bare_prompts,
                 ),
                 summary_agent=sa,
                 max_rounds=args.max_rounds,
@@ -546,8 +591,8 @@ async def run_dataset(args: argparse.Namespace) -> None:
     cases = list(dataset.iter_cases(limit=args.limit))
     print(f"Cases to run: {len(cases)}")
     # Offline scaffold quality report (no LLM).
-    # If --no-stage1-prior is set, we skip label-prior evaluation entirely.
-    label_prior_enabled = not getattr(args, "no_stage1_prior", False)
+    # Only when scaffold + label prior are both enabled.
+    label_prior_enabled = bool(getattr(args, "stage1_prior", False))
     if args.use_scaffold and label_prior_enabled:
         for c in cases:
             accumulate_scaffold_eval(
@@ -708,8 +753,10 @@ async def run_dataset(args: argparse.Namespace) -> None:
                 "use_scaffold": args.use_scaffold,
                 "include_size": args.include_size,
                 "scaffold_solid_from_mask": args.scaffold_solid_from_mask,
+                "stage1_prior": getattr(args, "stage1_prior", False),
                 "decision_axis_kb": args.decision_axis_kb,
                 "causal_explain": args.causal_explain,
+                "graphrag_backend": args.graphrag_backend,
                 "causal_top_l": args.causal_top_l,
                 "causal_n_samples": args.causal_n_samples,
                 "scaffold_eval": scaffold_stats.to_dict(),
@@ -732,15 +779,14 @@ def parse_args() -> argparse.Namespace:
         "--use-scaffold",
         dest="use_scaffold",
         action="store_true",
-        default=True,
-        help="Inject STRUCTURED_FACTS into judge/single prompts (default ON). "
-             "Includes density / soft signs; diameters when --include-size.",
+        default=False,
+        help="Inject STRUCTURED_FACTS into judge/single prompts (default OFF).",
     )
     p.add_argument(
         "--no-scaffold",
         dest="use_scaffold",
         action="store_false",
-        help="Disable STRUCTURED_FACTS (ablation / legacy behaviour).",
+        help="Disable STRUCTURED_FACTS (default).",
     )
     p.add_argument(
         "--include-size",
@@ -771,20 +817,33 @@ def parse_args() -> argparse.Namespace:
         help="Disable mask-based solid-component estimate (default).",
     )
     p.add_argument(
-        "--no-stage1-prior",
-        dest="no_stage1_prior",
+        "--stage1-prior",
+        dest="stage1_prior",
         action="store_true",
         default=False,
-        help="Disable all premature AIS/MIA/IAC priors in STRUCTURED_FACTS "
-        "(Stage-I ML classifier and R1/R2/R4 suggested labels; ablation).",
+        help="Enable Stage-I classifier / R1–R4 suggested label prior in "
+             "STRUCTURED_FACTS (default OFF; requires --use-scaffold).",
+    )
+    p.add_argument(
+        "--no-stage1-prior",
+        dest="stage1_prior",
+        action="store_false",
+        help="Disable Stage-I / rule label prior (default).",
+    )
+    p.add_argument(
+        "--rag-only",
+        dest="rag_only",
+        action="store_true",
+        default=False,
+        help="Force bare judge prompts (report+image[+GraphRAG]). "
+             "Now largely the default when --use-scaffold is off.",
     )
     p.add_argument(
         "--decision-axis-kb",
         dest="decision_axis_kb",
         action="store_true",
         default=False,
-        help="Enable built-in R1/R1b/R2/R4 decision-axis KB "
-             "(default OFF — Stage-I prior + image; avoid rule override).",
+        help="Enable built-in R1/R1b/R2/R4 decision-axis KB (default OFF).",
     )
     p.add_argument(
         "--no-decision-axis-kb",
@@ -796,15 +855,15 @@ def parse_args() -> argparse.Namespace:
         "--causal-explain",
         dest="causal_explain",
         action="store_true",
-        default=True,
+        default=False,
         help="CIExplainer-style scaffold attribution + G2TeXPlainer "
-             "narrative in traces (default ON; LLM-free).",
+             "narrative in traces (default OFF; LLM-free).",
     )
     p.add_argument(
         "--no-causal-explain",
         dest="causal_explain",
         action="store_false",
-        help="Disable causal attribution / narrative.",
+        help="Disable causal attribution / narrative (default).",
     )
     p.add_argument(
         "--causal-top-l",
@@ -830,9 +889,9 @@ def parse_args() -> argparse.Namespace:
         "--graphrag-backend",
         choices=("null", "embedding", "msft"),
         default=os.environ.get("LUNG_GRAPHRAG_BACKEND", "null"),
-        help="Which retriever backend to mount. 'msft' = official Microsoft "
-             "GraphRAG (recommended); 'embedding' = local KNN baseline; "
-             "'null' = no KB (agents fall back on the report+image).",
+        help="Which retriever backend to mount (default OFF / 'null'). "
+             "'msft' = official Microsoft GraphRAG; 'embedding' = local KNN; "
+             "'null' = no KB (agents use report+image only).",
     )
     p.add_argument(
         "--graphrag-workspace",

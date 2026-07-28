@@ -59,9 +59,9 @@ class StructuredNoduleScaffold:
     mask_solid_gap: float | None = None
     stage1_label: str | None = None
     stage1_proba: dict[str, float] = field(default_factory=dict)
-    # When False (--no-stage1-prior), do not emit any AIS/MIA/IAC prior
+    # When False, do not emit any AIS/MIA/IAC prior
     # (neither the ML classifier nor the R1/R2/R4 hand-rule fallback).
-    allow_label_prior: bool = True
+    allow_label_prior: bool = False
 
     # ── derived helpers ────────────────────────────────────────────────
 
@@ -638,7 +638,7 @@ def build_scaffold(
     tabular_text: str | None = None,
     estimate_solid_from_mask: bool = False,
     include_size: bool = True,
-    use_stage1_classifier_prior: bool = True,
+    use_stage1_classifier_prior: bool = False,
 ) -> StructuredNoduleScaffold:
     """Assemble a scaffold from the free-text report (+ optional mask).
 

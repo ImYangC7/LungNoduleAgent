@@ -182,16 +182,19 @@ def _severity(label: str | None) -> float:
 
 def _predict_label(scaffold: StructuredNoduleScaffold) -> str | None:
     """Hard class from Stage-I (or hand-rule fallback)."""
-    try:
-        from lung_agents.stage1_classifier import predict_scaffold
+    # When scaffold label-prior is disabled (ablation), do not call the
+    # frozen Stage-I classifier anywhere in the causal pathway.
+    if getattr(scaffold, "allow_label_prior", True):
+        try:
+            from lung_agents.stage1_classifier import predict_scaffold
 
-        tmp = deepcopy(scaffold)
-        tmp.stage1_label = None
-        pred = predict_scaffold(tmp)
-        if pred is not None:
-            return pred.label
-    except Exception:
-        pass
+            tmp = deepcopy(scaffold)
+            tmp.stage1_label = None
+            pred = predict_scaffold(tmp)
+            if pred is not None:
+                return pred.label
+        except Exception:
+            pass
 
     dens = scaffold.density
     if dens == "pure_ground_glass":
@@ -219,20 +222,23 @@ def outcome_score(scaffold: StructuredNoduleScaffold) -> tuple[float, str | None
     (y, label)
         Continuous prediction score and hard label.
     """
-    try:
-        from lung_agents.stage1_classifier import predict_scaffold
+    # When scaffold label-prior is disabled (ablation), do not call the
+    # frozen Stage-I classifier anywhere in the causal pathway.
+    if getattr(scaffold, "allow_label_prior", True):
+        try:
+            from lung_agents.stage1_classifier import predict_scaffold
 
-        tmp = deepcopy(scaffold)
-        tmp.stage1_label = None
-        pred = predict_scaffold(tmp)
-        if pred is not None and pred.proba:
-            y = sum(
-                float(pred.proba.get(c, 0.0)) * float(LABEL_TO_SEVERITY[c])
-                for c in ALL_LABELS
-            )
-            return y, pred.label
-    except Exception:
-        pass
+            tmp = deepcopy(scaffold)
+            tmp.stage1_label = None
+            pred = predict_scaffold(tmp)
+            if pred is not None and pred.proba:
+                y = sum(
+                    float(pred.proba.get(c, 0.0)) * float(LABEL_TO_SEVERITY[c])
+                    for c in ALL_LABELS
+                )
+                return y, pred.label
+        except Exception:
+            pass
     lab = _predict_label(scaffold)
     return _severity(lab), lab
 

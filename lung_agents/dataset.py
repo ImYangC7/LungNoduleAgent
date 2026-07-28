@@ -68,7 +68,7 @@ class LungDataset:
         use_scaffold: bool = True,
         estimate_solid_from_mask: bool = False,
         include_size: bool = True,
-        use_stage1_classifier_prior: bool = True,
+        use_stage1_classifier_prior: bool = False,
     ):
         self._jsonl_path = Path(jsonl_path)
         self._image_root = Path(image_root)

@@ -4,17 +4,19 @@
 
 ```
 CT ──► ① Spotter ──► ② DAM (+ sizer) ──► ③ Doctor Agents ──► AIS/MIA/IAC
-       PRED mask       报告 JSONL(+size)     STRUCTURED_FACTS(+径)
+       PRED mask       报告 JSONL(+size)     报告+图（可选 scaffold/RAG）
 ```
 
-| 阶段 | 训练 mask | 流水线推理 mask | Size |
-| --- | --- | --- | --- |
-| ① | train/val GT | — | —（只出 mask） |
-| ② | GT | ① PRED；`production_infer` **默认内嵌** `nodule_sizer` | 写出 `long/short_diameter_cm` |
-| ③ | Stage-I clf + API 辩论 | ② 报告 + 图/mask | `--include-size` **ON**：进 scaffold |
+
+| 阶段  | 训练 mask              | 流水线推理 mask                                        | Size                               |
+| --- | -------------------- | ------------------------------------------------- | ---------------------------------- |
+| ①   | train/val GT         | —                                                 | —（只出 mask）                         |
+| ②   | GT                   | ① PRED；`production_infer` **默认内嵌** `nodule_sizer` | 写出 `long/short_diameter_cm`        |
+| ③   | API 辩论（可选 scaffold / Stage-I / RAG） | ② 报告 + 图/mask                                     | `--include-size` **ON**：进报告；进 scaffold 需另开 `--use-scaffold` |
+
 
 ```bash
-# 0 数据（+ GT size）→ 1 检测写 PRED → 2 DAM+sizer → 3 Stage-I clf + MAS（with_size）
+# 0 数据（+ GT size）→ 1 检测写 PRED → 2 DAM+sizer → 3 MAS（默认裸跑；按需开 scaffold/RAG）
 ```
 
 共享 test：`instances_test.json` ↔ `lung_eval_split.jsonl`（分层 20%，`seed=42`）。  
@@ -26,10 +28,12 @@ CT ──► ① Spotter ──► ② DAM (+ sizer) ──► ③ Doctor Agents
 
 阶段③需要结节尺寸。来源二选一（字段名相同）：
 
-| 来源 | 何时用 | 怎么得到 |
-| --- | --- | --- |
-| **Excel GT** | 离线评测 / 标定 / 消融 | `python process/build_reports_with_size.py` → `*_with_size.jsonl` |
-| **nodule_sizer** | 端到端流水线 | `production_infer` 默认 `--measure-size`（不必另跑） |
+
+| 来源               | 何时用            | 怎么得到                                                              |
+| ---------------- | -------------- | ----------------------------------------------------------------- |
+| **Excel GT**     | 离线评测 / 标定 / 消融 | `python process/build_reports_with_size.py` → `*_with_size.jsonl` |
+| **nodule_sizer** | 端到端流水线         | `production_infer` 默认 `--measure-size`（不必另跑）                      |
+
 
 JSONL 字段：`long_diameter_cm`、`short_diameter_cm`、`size_suffix`；caption/pred 末尾可附  
 `Nodule size: long diameter X.X cm, short diameter Y.Y cm.`
@@ -41,8 +45,9 @@ JSONL 字段：`long_diameter_cm`、`short_diameter_cm`、`size_suffix`；captio
 - 关掉测量：`--no-measure-size` / `--no-append-size-suffix`
 - 只测尺寸：`python -m nodule_sizer.measure_batch --masks-dir ... --out-jsonl ...`
 
-阶段③：默认读 `lung_eval_split_with_size.jsonl`，STRUCTURED_FACTS 写出 `long/short_diameter_mm`；  
-禁止编造未列出的 mm/cm。消融：`--no-include-size`。
+阶段③：报告文本可带 size（`--include-size` 默认 ON）。若开 `--use-scaffold`，  
+STRUCTURED_FACTS 写出 `long/short_diameter_mm`；禁止编造未列出的 mm/cm。  
+消融：`--no-include-size`。
 
 ---
 
@@ -114,12 +119,14 @@ python -m nodule_spotter.evaluate_detection \
 图像 + mask → DAM 报告 → nodule_sizer（默认内嵌）→ JSONL(+size) → 阶段③
 ```
 
-| 场景 | Mask | Size | 命令 |
-| --- | --- | --- | --- |
-| 训练 | GT | 训练 caption **不含** size | `training/train.py` |
-| 流水线推理 | ① PRED | **默认测** | `training/production_infer.py` |
-| 只要尺寸 | 任意 | 仅测 | `python -m nodule_sizer.measure_batch ...` |
-| 灌 Excel GT size | — | GT | `python process/build_reports_with_size.py` |
+
+| 场景              | Mask   | Size                   | 命令                                          |
+| --------------- | ------ | ---------------------- | ------------------------------------------- |
+| 训练              | GT     | 训练 caption **不含** size | `training/train.py`                         |
+| 流水线推理           | ① PRED | **默认测**                | `training/production_infer.py`              |
+| 只要尺寸            | 任意     | 仅测                     | `python -m nodule_sizer.measure_batch ...`  |
+| 灌 Excel GT size | —      | GT                     | `python process/build_reports_with_size.py` |
+
 
 ### 数据准备（一次性）
 
@@ -159,7 +166,8 @@ CUDA_VISIBLE_DEVICES=0 python training/train.py \
 ### 推理（默认带 size）
 
 默认 `--measure-size` + `--append-size-suffix`。输出 JSONL 含  
-`pred`、`long_diameter_cm`、`short_diameter_cm`、`size_suffix`（可直接给阶段③）。
+`pred`、`long_diameter_cm`、`short_diameter_cm`、`size_suffix`（可直接给阶段③）。  
+阶段③报告优先级：`pred` → `caption` → `report`（端到端用 DAM 生成稿；仅 GT JSONL 时回退 `caption`）。
 
 ```bash
 cd simulated_radiologist
@@ -172,7 +180,7 @@ CUDA_VISIBLE_DEVICES=0 python training/production_infer.py \
 # → 阶段③: --jsonl /tmp/tierA_predictions.jsonl （已有 size 字段）
 
 # 分轴评估（bf16 + greedy；评估 caption 质量，不必 with_size）
-CUDA_VISIBLE_DEVICES=0 python training/evaluate_finetuned.py \
+CUDA_VISIBLE_DEVICES=2 python training/evaluate_finetuned.py \
   --model-path checkpoints/dam_lung_tierA/final \
   --eval-manifest ../shenzhen_processed/lung_eval_split.jsonl \
   --images-dir ../shenzhen_processed/images \
@@ -187,62 +195,110 @@ CUDA_VISIBLE_DEVICES=0 python training/evaluate_finetuned.py \
 ## ③ Doctor Agents
 
 ```text
-JSONL(+size) + 图 + mask → scaffold(含径) / Stage-I clf → 3× Judge → 因果 → lung_agents_runs/
+JSONL(+size) + 图 [+ mask] → 3× Judge（默认：报告+图像）→ lung_agents_runs/
+可选：--use-scaffold / --stage1-prior / --causal-explain / --graphrag-backend / --decision-axis-kb
 ```
 
-默认：`--use-scaffold` ON，`--include-size` ON，`--causal-explain` ON，`--decision-axis-kb` **OFF**。  
-SIZE POLICY：STRUCTURED_FACTS **使用** JSONL 长/短径；禁止编造未列出的 mm/cm。  
-输入优先：`*_with_size.jsonl`（GT）或阶段② DAM+sizer 输出。  
-`lung_class.xlsx` 仅作评测 GT。消融：`--no-include-size`。
+**默认全部关闭（需显式开启）：**
+
+
+| 开关 | 默认 | 开启 |
+| --- | --- | --- |
+| scaffold（STRUCTURED_FACTS） | OFF | `--use-scaffold` |
+| Stage-I / R1–R4 label prior | OFF | `--stage1-prior`（需同时 `--use-scaffold`） |
+| CIExplainer / causal | OFF | `--causal-explain` |
+| decision-axis KB | OFF | `--decision-axis-kb` |
+| GraphRAG | OFF（`null`） | `--graphrag-backend msft` + `--graphrag-workspace ...` |
+
+
+非 scaffold 时自动使用**裸 judge 提示词**（只依据报告 + 图像；若开了 GraphRAG 则可调用 `graphrag_search`）。  
+`--include-size` 仍默认 ON（报告里保留长/短径文本）。`lung_class.xlsx` 仅作评测 GT。  
+消融尺寸：`--no-include-size`。
+
+### Size 输入（二选一）
+
+
+| 场景                     | `--jsonl`                                            | `--masks`                                      | 径从哪来                             |
+| ---------------------- | ---------------------------------------------------- | ---------------------------------------------- | -------------------------------- |
+| 离线 / 标定（Excel GT size） | `shenzhen_processed/lung_eval_split_with_size.jsonl` | `shenzhen_processed/masks`（GT）                 | Excel → `long/short_diameter_cm` |
+| 端到端流水线（测径）             | `/tmp/tierA_predictions.jsonl`（阶段②输出）                | `nodule_spotter_eval/shenzhen_test_pred`（PRED） | `nodule_sizer` 写入 JSONL          |
+
+
+要让 STRUCTURED_FACTS 出现 `long/short_diameter_mm`，需同时加 `--use-scaffold --include-size`。
+
+### GraphRAG（怎么开）
+
+
+| `--graphrag-backend` | 还要传                                                     | 说明                                   |
+| -------------------- | ------------------------------------------------------- | ------------------------------------ |
+| `null`（默认）           | —                                                       | 不开外部 KB                              |
+| `msft`               | `--graphrag-workspace shenzhen_processed/lung_graphrag` | Microsoft GraphRAG（workspace 需已索引） |
+| `embedding`          | `--graphrag-index shenzhen_processed/lung_kb_en`        | 本地 embedding KNN                     |
+
+
+可选：`--decision-axis-kb`；`--graphrag-search local|global`（仅 msft）。
 
 ```bash
 cp lung_agents/config.example.yaml lung_agents/config.yaml   # 填 api_key / model
 
-# Stage-I 分类器（可选刷新）
-python -m lung_agents.train_stage1_classifier
-
-# Smoke（默认 jsonl = lung_eval_split_with_size.jsonl）
+# ── 最简（默认）：报告 + 图像，无 scaffold / prior / causal / RAG ──────
 python -m lung_agents.main \
   --config lung_agents/config.yaml \
-  --jsonl shenzhen_processed/lung_eval_split_with_size.jsonl \
+  --jsonl /tmp/tierA_predictions.jsonl \
   --images shenzhen_processed/images \
-  --masks shenzhen_processed/masks \
-  --gt shenzhen_processed/lung_class.xlsx \
-  --mode mas \
-  --judge-models "qwen3.7-flash-2026-07-15,qwen3.7-plus,qwen3.7-plus-2026-05-26" \
-  --debate-style summary --max-rounds 3 --limit 5 --concurrency 1 \
-  --graphrag-backend null --causal-explain \
-  --out-dir lung_agents_runs --run-name ride_smoke
-
-# 全量（端到端：--jsonl 用②的 predictions；--masks 用 PRED）
-python -m lung_agents.main \
-  --config lung_agents/config.yaml \
-  --jsonl shenzhen_processed/lung_eval_split_with_size.jsonl \
-  --images shenzhen_processed/images \
-  --masks shenzhen_processed/masks \
   --gt shenzhen_processed/lung_class.xlsx \
   --mode mas \
   --judge-models "qwen3.7-flash-2026-07-15,qwen3.7-plus,qwen3.7-plus-2026-05-26" \
   --debate-style summary --max-rounds 3 --concurrency 4 \
-  --graphrag-backend null --causal-explain \
-  --out-dir lung_agents_runs --run-name ride_eval
+  --out-dir lung_agents_runs --run-name ride_bare --limit 10
+
+# ── 只要 GraphRAG（仍无 scaffold）──────────────────────────────────
+python -m lung_agents.main \
+  --config lung_agents/config.yaml \
+  --jsonl /tmp/tierA_predictions.jsonl \
+  --images shenzhen_processed/images \
+  --gt shenzhen_processed/lung_class.xlsx \
+  --mode mas \
+  --judge-models "qwen3.7-flash-2026-07-15,qwen3.7-plus,qwen3.7-plus-2026-05-26" \
+  --debate-style summary --max-rounds 3 --concurrency 4 \
+  --graphrag-backend msft \
+  --graphrag-workspace shenzhen_processed/lung_graphrag \
+  --graphrag-search local \
+  --out-dir lung_agents_runs --run-name ride_rag_only --limit 10
+
+# ── 全开：scaffold + Stage-I prior + causal + msft GraphRAG ────────
+python -m lung_agents.main \
+  --config lung_agents/config.yaml \
+  --jsonl /tmp/tierA_predictions.jsonl \
+  --images shenzhen_processed/images \
+  --masks nodule_spotter_eval/shenzhen_test_pred \
+  --gt shenzhen_processed/lung_class.xlsx \
+  --mode mas \
+  --judge-models "qwen3.7-flash-2026-07-15,qwen3.7-plus,qwen3.7-plus-2026-05-26" \
+  --debate-style summary --max-rounds 3 --concurrency 4 \
+  --use-scaffold --include-size --stage1-prior --causal-explain \
+  --graphrag-backend msft \
+  --graphrag-workspace shenzhen_processed/lung_graphrag \
+  --graphrag-search local \
+  --out-dir lung_agents_runs --run-name ride_e2e_full --limit 10
 ```
 
-常用开关：`--no-scaffold` / `--no-include-size` / `--scaffold-solid-from-mask` / `--decision-axis-kb` / `--no-causal-explain` / `--limit` / `--mode single`。  
-外部 RAG（少用）：`--graphrag-backend embedding|msft` + 对应 index/workspace。  
-离线：`python -m lung_agents.evaluate_scaffold|evaluate_causal ...`  
-输出：`lung_agents_runs/<run>/<case>.json` + `_summary.json`（含 `include_size`）。
+常用开关：`--use-scaffold` / `--stage1-prior` / `--causal-explain` / `--decision-axis-kb` / `--scaffold-solid-from-mask` / `--no-include-size` / `--limit` / `--mode single`。  
+输出：`lung_agents_runs/<run>/<case>.json` + `_summary.json`。
 
 ---
 
 ## 相关文档
 
-| 文档 | 内容 |
-| --- | --- |
-| `README.md` | 总览 |
-| `nodule_spotter/README.md` | 检测 |
-| `nodule_sizer/README.md` | 长/短径算法与标定 |
-| `process/build_reports_with_size.py` | Excel GT → `*_with_size.jsonl` |
-| `simulated_radiologist/training/README.md` | DAM tiers |
-| `simulated_radiologist/training/TRAINING_NOTES.md` | 生产约定 |
-| `lung_agents/INSIGHTS.md` / `lung_agents/readme.md` | Agents 消融与快速命令 |
+
+| 文档                                                  | 内容                             |
+| --------------------------------------------------- | ------------------------------ |
+| `README.md`                                         | 总览                             |
+| `nodule_spotter/README.md`                          | 检测                             |
+| `nodule_sizer/README.md`                            | 长/短径算法与标定                      |
+| `process/build_reports_with_size.py`                | Excel GT → `*_with_size.jsonl` |
+| `simulated_radiologist/training/README.md`          | DAM tiers                      |
+| `simulated_radiologist/training/TRAINING_NOTES.md`  | 生产约定                           |
+| `lung_agents/INSIGHTS.md` / `lung_agents/readme.md` | Agents 消融与快速命令                 |
+
+

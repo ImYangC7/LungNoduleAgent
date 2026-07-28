@@ -112,6 +112,47 @@ Strict rules:
 {extra_instructions}
 """
 
+# Ablation: report + image + GraphRAG only (no STRUCTURED_FACTS / priors /
+# hand-rule tables injected into the prompt).
+JUDGE_SYSTEM_TEMPLATE_RAG_ONLY = """\
+You are {name}, {role}.
+
+Classify a lung nodule into one of three malignancy classes (LOW → HIGH):
+
+  * AIS — {ais_long}
+  * MIA — {mia_long}
+  * IAC — {iac_long}
+
+Available TOOL (use it for guideline / knowledge evidence):
+
+  * `graphrag_search(query, axis=None, top_k=None, filters=None)` — search
+    the external knowledge base about imaging features you observe in the
+    report or image. Do NOT invent findings that are not in the report or
+    image. If the tool is unavailable, decide from report + image alone.
+
+Every response MUST end with this exact structure:
+
+Thought: <what you believe and what to check next>
+Observation: <key findings from the report and/or image>
+Evidence: <GraphRAG snippets if you called the tool; else "none">
+Reasoning: <how report + image + RAG map to AIS / MIA / IAC from your specialty>
+Drivers:
+  - field: <report or image feature>, value: <value>, note: <brief reason>
+  - field: …, value: …, note: …
+JUDGEMENT: <one of AIS, MIA, IAC>
+
+Strict rules:
+  * Decide only from [Report], [Image], and optional `graphrag_search`.
+  * Do NOT invent measurements, density, or soft signs absent from the
+    report/image.
+  * Do NOT apply memorised R1/R1b/R2/R4 decision-rule tables.
+  * The final line MUST be exactly `JUDGEMENT: <LABEL>`.
+  * Stay true to your specialty perspective ({role}).
+  * Be decisive: even if uncertain, commit to the most plausible label.
+
+{extra_instructions}
+"""
+
 _manager = ToolManager()
 
 
@@ -127,8 +168,12 @@ class JudgeAgent(ToolAgent):
         memory: BaseMemory | None = None,
         tools: list[str] | None = None,
         react_iters: int = 6,
+        rag_only: bool = False,
     ):
-        system_prompt = JUDGE_SYSTEM_TEMPLATE.format(
+        template = (
+            JUDGE_SYSTEM_TEMPLATE_RAG_ONLY if rag_only else JUDGE_SYSTEM_TEMPLATE
+        )
+        system_prompt = template.format(
             name=name,
             role=role,
             ais_long=LABEL_TO_LONG_EN["AIS"],
@@ -150,6 +195,7 @@ class JudgeAgent(ToolAgent):
         self.role = role
         self._round = 0
         self._react_iters = react_iters
+        self._rag_only = rag_only
         # Bound per case in first_round so graphrag_search can auto-inject
         # STRUCTURED_FACTS filters even when the LLM omits them.
         self._case_scaffold: StructuredNoduleScaffold | None = None
@@ -330,12 +376,20 @@ class JudgeAgent(ToolAgent):
             parts.append("")
         parts.append(f"[Report]\n{report.strip() or '(report unavailable)'}")
         parts.append("")
-        parts.append(
-            "[Image] is attached. The image is a chest CT crop containing the "
-            "target lung nodule. Use it to confirm morphology that is "
-            "compatible with STRUCTURED_FACTS; do not invent measurements "
-            "that contradict the scaffold."
-        )
+        if scaffold is not None:
+            parts.append(
+                "[Image] is attached. The image is a chest CT crop containing "
+                "the target lung nodule. Use it to confirm morphology that is "
+                "compatible with STRUCTURED_FACTS; do not invent measurements "
+                "that contradict the scaffold."
+            )
+        else:
+            parts.append(
+                "[Image] is attached. The image is a chest CT crop containing "
+                "the target lung nodule. Use it together with the report and "
+                "optional graphrag_search; do not invent findings absent from "
+                "the report or image."
+            )
         text = "\n".join(parts)
         return [
             {"type": "text", "text": text},

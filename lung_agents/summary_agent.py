@@ -47,10 +47,32 @@ When CAUSAL_DRIVERS are present, treat correlational soft signs as
 supporting only unless a density intervention also flips the class.
 """
 
+SUMMARY_SYSTEM_PROMPT_RAG_ONLY = """\
+You are a neutral chief radiologist moderating a multi-agent clinical debate
+about the malignancy class of a lung adenocarcinoma nodule. The candidate
+classes are AIS (pre-invasive, mild) < MIA (minimally invasive) < IAC
+(invasive, severe).
+
+Given the responses from several judge agents in one round, write a concise
+structured summary that:
+
+  1. Tally — list each agent's JUDGEMENT and its specialty in one line each.
+  2. Imaging consensus — features the agents agree on from report/image/RAG.
+  3. Imaging disagreement — features that differ and which class each side
+     reads them as.
+  4. Evidence quality — note whether GraphRAG was used and whether claims
+     stay faithful to the report/image.
+  5. Suggested questions — what each agent should re-examine next round.
+
+Keep the summary under 350 words. Do NOT pick a winning class yourself.
+Do not invent measurements or findings absent from the debate.
+"""
+
 
 class SummaryAgent:
-    def __init__(self, model: BaseLLM):
+    def __init__(self, model: BaseLLM, rag_only: bool = False):
         self._model = model
+        self._rag_only = rag_only
 
     async def summarize(
         self,
@@ -61,11 +83,11 @@ class SummaryAgent:
         causal: CausalAttribution | None = None,
     ) -> str:
         parts: list[str] = []
-        if scaffold is not None:
+        if scaffold is not None and not self._rag_only:
             parts.append("## STRUCTURED_FACTS (hard constraints)\n")
             parts.append(scaffold.to_prompt_block())
             parts.append("")
-        if causal is not None:
+        if causal is not None and not self._rag_only:
             parts.append("## CAUSAL_DRIVERS (CIExplainer-style)\n")
             parts.append(causal.to_prompt_block())
             parts.append("")
@@ -81,8 +103,13 @@ class SummaryAgent:
             parts.append(f"## Previous Summary (Round {round_num - 1})")
             parts.append(prev_summary.strip())
         user_msg = "\n".join(parts)
+        system = (
+            SUMMARY_SYSTEM_PROMPT_RAG_ONLY
+            if self._rag_only
+            else SUMMARY_SYSTEM_PROMPT
+        )
         response = await self._model.call(
             user_prompt=user_msg,
-            system_prompt=SUMMARY_SYSTEM_PROMPT,
+            system_prompt=system,
         )
         return response.content
