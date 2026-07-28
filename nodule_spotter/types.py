@@ -18,6 +18,8 @@ import numpy as np
 
 
 # A mask is a 2D boolean / uint8 array with the same H×W as the slice.
+# We keep the type loose here (numpy doesn't ship a satisfying alias) and
+# rely on the helpers in clustering.py / image_utils.py to coerce shapes.
 Mask = np.ndarray
 
 
@@ -41,7 +43,8 @@ class ClusterResult:
 
     ``averaged_mask`` is the per-pixel mean of the members thresholded at
     0.5 (see paper §Mask Clustering). ``is_noise`` is True when DBSCAN
-    marked the member as not belonging to any dense region.
+    marked the member as not belonging to any dense region; those are
+    treated as outliers and dropped before validation.
     """
 
     cluster_id: int

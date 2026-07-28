@@ -91,17 +91,10 @@ A JSONL manifest, one record per line:
 
 For the lung-nodule dataset specifically, `build_lung_manifest_from_gt.py`
 parses `tabular_info_eng.xlsx` and renders structured-prose captions
-matching the v2-v6e3 training distribution. **`split_manifest_from_coco.py`
-folds COCO train∪val into `lung_train_split.jsonl` and keeps COCO test as
-`lung_eval_split.jsonl`** (shared held-out test with stage-1/3). Stage-1
-detection still trains/validates on separate COCO splits. `paraphrase_captions.py`
-(used by v3+) calls an LLM to generate 5x paraphrases per **train** caption —
-see TRAINING_NOTES for the rationale and the normalization rules.
-
-**Mask convention (stage 2):**
-- **Train / finetune**: GT masks (`shenzhen_processed/masks` or `beida_processed/masks`)
-- **Pipeline inference / eval**: PRED masks from `nodule_spotter.evaluate_detection --save-predictions`
-  on the COCO test split (`--coco-ann .../instances_test.json`)
+matching the v2-v6e3 training distribution. `split_manifest.py` then
+produces the train/eval split. `paraphrase_captions.py` (used by v3+)
+calls GPT-4o to generate 5x paraphrases per caption — see TRAINING_NOTES
+for the rationale and the normalization rules.
 
 ## Usage
 
@@ -110,22 +103,12 @@ see TRAINING_NOTES for the rationale and the normalization rules.
 ```bash
 cd simulated_radiologist
 CUDA_VISIBLE_DEVICES=0 python training/train.py \
-    --model-path checkpoints/DAM-3B \
-    --manifest ../shenzhen_processed/lung_train_paraphrased.jsonl \
-    --images-dir ../shenzhen_processed/images \
-    --masks-dir ../shenzhen_processed/masks \
+    --manifest   training/lung_train.jsonl \
+    --images-dir /home/gyf/yc/lnagent/shenzhen_processed/images \
+    --masks-dir  /home/gyf/yc/lnagent/shenzhen_processed/masks \
     --output-dir checkpoints/dam_lung_tierA \
     --batch-size 4 --num-epochs 3 --lr 1e-4 \
     --gradient-checkpointing
-```
-
-```bash
-CUDA_VISIBLE_DEVICES=0 python training/production_infer.py \
-  --model-path checkpoints/dam_lung_tierA/final \
-  --manifest training/lung_eval_split.jsonl \
-  --out-jsonl /tmp/tierA_predictions.jsonl \
-  --images-dir ../shenzhen_processed/images \
-  --masks-dir ../nodule_spotter_eval/shenzhen_moe
 ```
 
 ### Tier B (LoRA)
@@ -214,18 +197,17 @@ python training/evaluate_finetuned.py \
 | File | Purpose |
 |---|---|
 | `build_lung_manifest_from_gt.py` | Parses `tabular_info_eng.xlsx`, normalizes fields, renders structured-prose captions, writes JSONL manifest. |
-| `split_manifest_from_coco.py` | **Canonical** train/val/test split aligned with `{shenzhen,beida}_coco`. |
-| `split_manifest.py` | Thin wrapper that forwards to the COCO splitter. |
+| `split_manifest.py` | Splits a manifest into train/eval. |
 | `paraphrase_captions.py` | Threaded GPT-4o paraphrase pipeline with normalization rules + verbatim-token validation. Produces `lung_train_paraphrased.jsonl`. |
 
 ### Manifests (JSONL data)
 
 | File | Records | Notes |
 |---|---|---|
-| `lung_train.jsonl` | all captioned | Full captioned set (no split). |
-| `lung_train_split.jsonl` | ≈ coco train∪val | COCO train+val ∩ captions. Train DAM with **GT** masks. |
-| `lung_eval_split.jsonl` | ≈ coco test | COCO `instances_test.json` ∩ captions. **Shared test** across stages; infer with **PRED** masks. |
-| `lung_train_paraphrased.jsonl` | 5× train | Paraphrases of `lung_train_split` only. |
+| `lung_train.jsonl` | 1548 | All training records (no train/eval split applied). |
+| `lung_train_split.jsonl` | 1370 | Train portion of the 1548 split (88%). |
+| `lung_eval_split.jsonl` | 178 | Eval holdout (12%). The canonical eval set. |
+| `lung_train_paraphrased.jsonl` | 6245 | 5× GPT-4o paraphrase of `lung_train_split` (1249 unique images × 5 captions). Used by v3+. |
 
 ### Documentation & evidence
 

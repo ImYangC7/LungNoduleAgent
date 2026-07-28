@@ -23,7 +23,6 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 
-from lung_agents.causal_explainer import CausalAttribution, attribute_scaffold
 from lung_agents.conversation import (
     AgentResponse,
     ConversationStore,
@@ -31,8 +30,6 @@ from lung_agents.conversation import (
     half_majority_threshold,
 )
 from lung_agents.dataset import LungCase
-from lung_agents.g2texplainer import render_causal_narrative
-from lung_agents.graphrag.config import reset_case_causal, set_case_causal
 from lung_agents.judge_agent import JudgeAgent
 from lung_agents.summary_agent import SummaryAgent
 
@@ -45,8 +42,6 @@ class DebateResult:
     consensus_round: int | None
     rounds_taken: int
     conversation: ConversationStore
-    causal_attribution: CausalAttribution | None = None
-    causal_narrative: str | None = None
 
     def is_correct(self) -> bool | None:
         if self.gt_label is None or self.predicted_label is None:
@@ -71,10 +66,6 @@ class DebateOrchestrator:
     ``early_stop`` controls whether the loop bails out the moment a half
     majority is reached. Disable it (``early_stop=False``) when you want
     to actually exercise the debate dynamics, e.g. for an ablation.
-
-    When ``causal_explain=True`` (default) and the case has a scaffold,
-    a CIExplainer-style attribution + G2TeXPlainer narrative are attached
-    to :class:`DebateResult` after the final label is known.
     """
 
     def __init__(
@@ -85,11 +76,6 @@ class DebateOrchestrator:
         verbose: bool = False,
         debate_style: str = "cross",
         early_stop: bool = True,
-        serial_judges: bool = False,
-        request_interval: float = 0.0,
-        causal_explain: bool = True,
-        causal_top_l: int = 5,
-        causal_n_samples: int = 10,
     ):
         if len(judges) < 2:
             raise ValueError("Need at least 2 judges for a debate.")
@@ -102,66 +88,20 @@ class DebateOrchestrator:
             raise ValueError(
                 "debate_style='summary' requires a SummaryAgent instance"
             )
-        if request_interval < 0:
-            raise ValueError("request_interval must be non-negative")
         self.judges = judges
         self.summary_agent = summary_agent
         self.max_rounds = max_rounds
         self.verbose = verbose
         self.debate_style = debate_style
         self.early_stop = early_stop
-        self.serial_judges = serial_judges
-        self.request_interval = request_interval
-        self.causal_explain = causal_explain
-        self.causal_top_l = causal_top_l
-        self.causal_n_samples = causal_n_samples
         self.threshold = half_majority_threshold(len(judges))
-
-    def _attach_causal(
-        self, case: LungCase, result: DebateResult
-    ) -> DebateResult:
-        if not self.causal_explain or case.scaffold is None:
-            return result
-        attr = attribute_scaffold(
-            case.scaffold,
-            predicted_label=result.predicted_label,
-            top_l=self.causal_top_l,
-            n_samples=self.causal_n_samples,
-        )
-        narrative = render_causal_narrative(
-            case.scaffold, attr, commit_label=result.predicted_label
-        )
-        result.causal_attribution = attr
-        result.causal_narrative = narrative
-        self._log(f"  [Causal]\n{attr.to_prompt_block()}")
-        self._log(f"  [G2TeX]\n{narrative}")
-        return result
 
     # ── Per-case reset ──────────────────────────────────────────────────
 
     def reset_for_case(self) -> None:
         """Wipe every judge's memory so the next case starts fresh."""
         for judge in self.judges:
-            judge.clear_history()
-            judge._round = 0  # reset internal round counter
-
-    async def _run_judges(self, coros: list) -> list[str]:
-        """Run a round of judges, optionally issuing requests one at a time.
-
-        Case-level ``--concurrency 1`` does not limit the original
-        ``asyncio.gather`` call below: three judges still hit a provider
-        simultaneously. Serial mode preserves response ordering and debate
-        semantics while avoiding that burst.
-        """
-        if not self.serial_judges:
-            return await asyncio.gather(*coros)
-
-        outputs: list[str] = []
-        for index, coro in enumerate(coros):
-            if index and self.request_interval:
-                await asyncio.sleep(self.request_interval)
-            outputs.append(await coro)
-        return outputs
+            judge.reset()
 
     # ── Main entry point ────────────────────────────────────────────────
 
@@ -172,31 +112,6 @@ class DebateOrchestrator:
         self._log(f"  Judges   : {', '.join(j.name for j in self.judges)}")
         self._log(f"  Threshold: {self.threshold}/{len(self.judges)} agents to agree")
 
-        # Bind CIExplainer attribution for GraphRAG post-gating in this
-        # asyncio task (safe under --concurrency N via ContextVar).
-        causal_token = None
-        if self.causal_explain and case.scaffold is not None:
-            pre_attr = attribute_scaffold(
-                case.scaffold,
-                predicted_label=None,
-                top_l=self.causal_top_l,
-                n_samples=self.causal_n_samples,
-            )
-            causal_token = set_case_causal(pre_attr)
-            self._log(
-                f"  Causal gate: soft_sign_overcall_risk="
-                f"{pre_attr.soft_sign_overcall_risk} "
-                f"baseline={pre_attr.baseline_label}"
-            )
-
-        try:
-            return await self._run_debate(case, conversation)
-        finally:
-            reset_case_causal(causal_token)
-
-    async def _run_debate(
-        self, case: LungCase, conversation: ConversationStore
-    ) -> DebateResult:
         prev_summary: str | None = None
         prev_responses: list[AgentResponse] | None = None  # for cross mode
 
@@ -207,9 +122,7 @@ class DebateOrchestrator:
             # always [report+image]; round k>=2 depends on debate_style.
             if round_num == 1:
                 coros = [
-                    judge.first_round(
-                        case.report, case.image_path, scaffold=case.scaffold
-                    )
+                    judge.first_round(case.report, case.image_path)
                     for judge in self.judges
                 ]
             elif self.debate_style == "cross":
@@ -236,7 +149,7 @@ class DebateOrchestrator:
                     judge.next_round(prev_summary) for judge in self.judges
                 ]
 
-            raw_contents = await self._run_judges(coros)
+            raw_contents = await asyncio.gather(*coros)
 
             # Step 2: parse judgements and build per-agent response records
             responses: list[AgentResponse] = []
@@ -270,16 +183,13 @@ class DebateOrchestrator:
                 self._log(
                     f"  >>> CONSENSUS on {winner} in round {round_num}"
                 )
-                return self._attach_causal(
-                    case,
-                    DebateResult(
-                        case_id=case.case_id,
-                        gt_label=case.gt_label,
-                        predicted_label=winner,
-                        consensus_round=round_num,
-                        rounds_taken=round_num,
-                        conversation=conversation,
-                    ),
+                return DebateResult(
+                    case_id=case.case_id,
+                    gt_label=case.gt_label,
+                    predicted_label=winner,
+                    consensus_round=round_num,
+                    rounds_taken=round_num,
+                    conversation=conversation,
                 )
 
             # Step 4: if this was the last round, take the plurality (or
@@ -297,40 +207,21 @@ class DebateOrchestrator:
                     f"  >>> Final after {round_num} rounds: {final} "
                     f"(consensus={winner is not None})"
                 )
-                return self._attach_causal(
-                    case,
-                    DebateResult(
-                        case_id=case.case_id,
-                        gt_label=case.gt_label,
-                        predicted_label=final,
-                        consensus_round=(
-                            round_num if winner is not None else None
-                        ),
-                        rounds_taken=round_num,
-                        conversation=conversation,
-                    ),
+                return DebateResult(
+                    case_id=case.case_id,
+                    gt_label=case.gt_label,
+                    predicted_label=final,
+                    consensus_round=round_num if winner is not None else None,
+                    rounds_taken=round_num,
+                    conversation=conversation,
                 )
 
             # Step 5: prepare the next round.
             if self.debate_style == "summary":
-                causal = None
-                if self.causal_explain and case.scaffold is not None:
-                    # Pre-commit attribution (rule baseline); predicted_label
-                    # unknown until consensus — still useful for soft-sign
-                    # over-call warnings in the moderator brief.
-                    causal = attribute_scaffold(
-                        case.scaffold,
-                        predicted_label=winner,
-                        top_l=self.causal_top_l,
-                        n_samples=self.causal_n_samples,
-                    )
-                    set_case_causal(causal)
                 summary = await self.summary_agent.summarize(
                     round_num=round_num,
                     responses=responses,
                     prev_summary=prev_summary,
-                    scaffold=case.scaffold,
-                    causal=causal,
                 )
                 tmp_record.summary = summary
                 prev_summary = summary

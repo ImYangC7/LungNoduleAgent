@@ -76,39 +76,14 @@ nodule_sizer/
 
 ## 快速使用
 
-在 **lnagent 仓库根目录** 执行。
-
-### 1. 单例测量
-
-```python
-from nodule_sizer import measure_nodule, DEFAULT_PIXEL_SPACING_CM
-
-size = measure_nodule(
-    "shenzhen_processed/masks/p032396.png",
-    pixel_spacing_cm=DEFAULT_PIXEL_SPACING_CM,
-)
-print(size)                 # long/short cm
-print(size.size_suffix())   # 论文句式
-```
-
-### 2. 批量测量（不调 DAM）
-
-```bash
-python -m nodule_sizer.measure_batch \
-  --masks-dir nodule_spotter_eval/shenzhen_test_pred \
-  --out-jsonl /tmp/pred_sizes.jsonl
-```
-
-### 3. 阶段② DAM 推理时自动测量
-
-`production_infer.py` 默认 `--measure-size`，把尺寸写入 JSONL，并追加到报告。
+### 1. 标定像素间距（一次性）
 
 ```python
 from nodule_sizer import NoduleMeasurer
 
 m = NoduleMeasurer()
 m.calibrate(
-    jsonl_path="shenzhen_processed/lung_reports_with_size.jsonl",
+    jsonl_path="lung_agents/lung_reports_with_size.jsonl",
     masks_dir="shenzhen_processed/masks",
 )
 # Pixel spacing : 0.02806 cm/px (0.281 mm/px)  R²=0.550

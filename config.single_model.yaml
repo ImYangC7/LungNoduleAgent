@@ -41,13 +41,9 @@ stages:
     enabled: true
     detectors:
       - type: classical
-    max_concurrency: 1
-    fail_fast: true
     cluster_eps: 0.5
-    cluster_min_samples: 1
-    cluster_min_unique_experts: 1
+    cluster_min_samples: 2
     iou_threshold: 0.3
-    max_masks: 1
     panel:
       model: gpt-4o
       api_base: https://api.openai.com/v1

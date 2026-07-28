@@ -8,7 +8,6 @@ numpy>=1.24.0,<2.0.0
 scipy>=1.10.0
 scikit-image>=0.21.0
 scikit-learn>=1.3.0       # DBSCAN clustering in nodule_spotter
-huggingface-hub>=0.23.0   # released detector config/checkpoint resolution
 
 # ── Optional: DAM radiologist server (Stage 3 — mode: server) ────────────────
 # Only needed when running the Simulated Radiologist stage against a local
