@@ -1,11 +1,11 @@
 """MMDetection adapter for the backend-independent Nodule Spotter API.
 
-This module intentionally supports local MMDetection config/checkpoint pairs
-only. Public artifact resolution is kept separate from the core abstraction
-and is added by the release integration.
+Artifacts can be supplied as a local config/checkpoint pair or resolved from
+the Hugging Face Hub. Both resolution and model loading remain lazy.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 from pathlib import Path
 from typing import Literal, Sequence
@@ -24,31 +24,75 @@ class MMDetInferencer(BaseDetector):
 
     Model loading remains lazy: constructing this adapter never imports
     MMDetection or reads the checkpoint. The first call to :meth:`warmup` or
-    :meth:`detect` loads the local config/checkpoint pair.
+    :meth:`detect` resolves the configured artifacts and loads the model.
     """
 
     def __init__(
         self,
-        config_path: str,
-        checkpoint_path: str,
+        config_path: str | None = None,
+        checkpoint_path: str | None = None,
         name: str | None = None,
         score_thr: float = 0.3,
         box_mode: BoxMode = "ellipse",
         device: str = "cuda:0",
         class_ids: Sequence[int] | None = (0,),
+        repo_id: str | None = None,
+        config_file: str | None = None,
+        checkpoint_file: str | None = None,
+        revision: str | None = None,
+        checkpoint_sha256: str | None = None,
+        cache_dir: str | None = None,
     ):
-        if not config_path or not checkpoint_path:
+        local_fields = (config_path, checkpoint_path)
+        hub_fields = (repo_id, config_file, checkpoint_file, revision)
+        uses_local = any(value is not None for value in local_fields)
+        uses_hub = any(value is not None for value in hub_fields)
+        if uses_local and uses_hub:
             raise ValueError(
-                "config_path and checkpoint_path are both required."
+                "Choose either local config_path/checkpoint_path or Hugging "
+                "Face repo_id/config_file/checkpoint_file/revision, not both."
+            )
+        if uses_local and not all(local_fields):
+            raise ValueError(
+                "config_path and checkpoint_path are both required for local "
+                "artifacts."
+            )
+        if uses_hub and not all(hub_fields):
+            raise ValueError(
+                "repo_id, config_file, checkpoint_file, and revision are all "
+                "required for Hugging Face artifacts."
+            )
+        if not uses_local and not uses_hub:
+            raise ValueError(
+                "Provide either local config_path/checkpoint_path or Hugging "
+                "Face repo_id/config_file/checkpoint_file/revision."
             )
         if box_mode not in {"rect", "ellipse"}:
             raise ValueError("box_mode must be 'rect' or 'ellipse'")
         if score_thr < 0:
             raise ValueError("score_thr must be >= 0")
+        if checkpoint_sha256 is not None:
+            digest = checkpoint_sha256.lower()
+            if len(digest) != 64 or any(
+                c not in "0123456789abcdef" for c in digest
+            ):
+                raise ValueError(
+                    "checkpoint_sha256 must be a 64-character hexadecimal digest."
+                )
+            checkpoint_sha256 = digest
 
-        self.config_path = str(config_path)
-        self.checkpoint_path = str(checkpoint_path)
-        self.name = name or Path(self.config_path).stem
+        self.config_path = str(config_path) if config_path is not None else None
+        self.checkpoint_path = (
+            str(checkpoint_path) if checkpoint_path is not None else None
+        )
+        self.repo_id = repo_id
+        self.config_file = config_file
+        self.checkpoint_file = checkpoint_file
+        self.revision = revision
+        self.checkpoint_sha256 = checkpoint_sha256
+        self.cache_dir = cache_dir
+        source_name = self.config_path or self.config_file
+        self.name = name or Path(str(source_name)).stem
         self.score_thr = float(score_thr)
         self.box_mode = box_mode
         self.device = device
@@ -76,17 +120,20 @@ class MMDetInferencer(BaseDetector):
 
     def warmup(self) -> None:
         """Load the configured model into memory."""
+        if self._model is not None:
+            return
+        config_path, checkpoint_path = self._resolve_artifacts()
         init_detector, _ = _load_mmdet_apis()
         logger.info(
             "loading %s config=%s checkpoint=%s device=%s",
             self.name,
-            self.config_path,
-            self.checkpoint_path,
+            config_path,
+            checkpoint_path,
             self.device,
         )
         self._model = init_detector(
-            self.config_path,
-            self.checkpoint_path,
+            config_path,
+            checkpoint_path,
             device=self.device,
         )
 
@@ -108,11 +155,76 @@ class MMDetInferencer(BaseDetector):
             class_ids=self.class_ids,
         )
 
+    def _resolve_artifacts(self) -> tuple[str, str]:
+        """Resolve paths and verify the checkpoint without loading the model."""
+        if self.config_path is None or self.checkpoint_path is None:
+            assert self.repo_id is not None
+            assert self.config_file is not None
+            assert self.checkpoint_file is not None
+            assert self.revision is not None
+            logger.info(
+                "resolving %s artifacts from %s@%s",
+                self.name,
+                self.repo_id,
+                self.revision,
+            )
+            config_path = _hf_hub_download(
+                repo_id=self.repo_id,
+                filename=self.config_file,
+                revision=self.revision,
+                cache_dir=self.cache_dir,
+            )
+            checkpoint_path = _hf_hub_download(
+                repo_id=self.repo_id,
+                filename=self.checkpoint_file,
+                revision=self.revision,
+                cache_dir=self.cache_dir,
+            )
+        else:
+            config_path = self.config_path
+            checkpoint_path = self.checkpoint_path
+
+        for artifact in (config_path, checkpoint_path):
+            if not Path(artifact).is_file():
+                raise FileNotFoundError(f"Detection artifact not found: {artifact}")
+        if self.checkpoint_sha256 is not None:
+            verify_file_sha256(checkpoint_path, self.checkpoint_sha256)
+
+        self.config_path = str(config_path)
+        self.checkpoint_path = str(checkpoint_path)
+        return self.config_path, self.checkpoint_path
+
     def __repr__(self) -> str:
+        config_name = Path(str(self.config_path or self.config_file)).name
         return (
             f"MMDetInferencer(name={self.name!r}, "
-            f"config={Path(self.config_path).name!r}, "
+            f"config={config_name!r}, "
             f"score_thr={self.score_thr}, device={self.device!r})"
+        )
+
+
+def _hf_hub_download(**kwargs) -> str:
+    """Import the Hub client only when a remote artifact is first resolved."""
+    try:
+        from huggingface_hub import hf_hub_download
+    except ImportError as exc:
+        raise ImportError(
+            "Hugging Face artifacts require `huggingface-hub`. Install "
+            "`nodule_spotter/requirements-detection.txt`."
+        ) from exc
+    return hf_hub_download(**kwargs)
+
+
+def verify_file_sha256(path: str | Path, expected: str) -> None:
+    """Raise when *path* does not match the expected SHA-256 digest."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as file:
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(chunk)
+    actual = digest.hexdigest()
+    if actual.lower() != expected.lower():
+        raise ValueError(
+            f"SHA-256 mismatch for {path}: expected {expected}, got {actual}."
         )
 
 

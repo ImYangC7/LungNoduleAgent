@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import hashlib
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -9,6 +13,7 @@ from nodule_spotter.inference import (
     MMDetInferencer,
     box_to_mask,
     parse_mmdet_result,
+    verify_file_sha256,
 )
 
 
@@ -62,6 +67,76 @@ class MMDetAdapterTests(unittest.TestCase):
         self.assertEqual(detector.name, "local-model")
         self.assertEqual(detector.class_ids, (0,))
         self.assertIsNone(detector._model)
+
+    def test_factory_builds_lazy_hub_adapter_without_downloading(self):
+        with patch("nodule_spotter.inference._hf_hub_download") as download:
+            detector = build_detector(
+                {
+                    "type": "mmdet",
+                    "repo_id": "org/repo",
+                    "revision": "abc123",
+                    "config_file": "models/model.py",
+                    "checkpoint_file": "models/model.pth",
+                    "name": "hub-model",
+                }
+            )
+        download.assert_not_called()
+        self.assertEqual(detector.repo_id, "org/repo")
+        self.assertEqual(detector.revision, "abc123")
+        self.assertIsNone(detector.config_path)
+        self.assertIsNone(detector.checkpoint_path)
+        self.assertIsNone(detector._model)
+
+    def test_hub_artifacts_resolve_with_pinned_revision_and_checksum(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "model.py"
+            checkpoint = Path(directory) / "model.pth"
+            config.write_text("model = {}", encoding="utf-8")
+            checkpoint.write_bytes(b"test checkpoint")
+            expected = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+            detector = MMDetInferencer(
+                repo_id="org/repo",
+                revision="fixed-revision",
+                config_file="model.py",
+                checkpoint_file="model.pth",
+                checkpoint_sha256=expected,
+            )
+            with patch(
+                "nodule_spotter.inference._hf_hub_download",
+                side_effect=[str(config), str(checkpoint)],
+            ) as download:
+                paths = detector._resolve_artifacts()
+
+        self.assertEqual(paths, (str(config), str(checkpoint)))
+        self.assertEqual(download.call_count, 2)
+        for call in download.call_args_list:
+            self.assertEqual(call.kwargs["repo_id"], "org/repo")
+            self.assertEqual(call.kwargs["revision"], "fixed-revision")
+        self.assertIsNone(detector._model)
+
+    def test_artifact_source_validation(self):
+        with self.assertRaisesRegex(ValueError, "either local"):
+            MMDetInferencer(
+                config_path="model.py",
+                checkpoint_path="model.pth",
+                repo_id="org/repo",
+                revision="abc",
+                config_file="model.py",
+                checkpoint_file="model.pth",
+            )
+        with self.assertRaisesRegex(ValueError, "all required"):
+            MMDetInferencer(
+                repo_id="org/repo",
+                config_file="model.py",
+                checkpoint_file="model.pth",
+            )
+
+    def test_checksum_mismatch_is_rejected_without_model_loading(self):
+        with tempfile.TemporaryDirectory() as directory:
+            checkpoint = Path(directory) / "model.pth"
+            checkpoint.write_bytes(b"not the expected file")
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                verify_file_sha256(checkpoint, "0" * 64)
 
     def test_class_and_score_filters_do_not_load_a_checkpoint(self):
         proposals = parse_mmdet_result(

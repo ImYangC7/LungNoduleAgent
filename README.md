@@ -60,6 +60,29 @@ python main.py --config config.yaml --jsonl cases.jsonl --limit 100 --run-name e
 
 ---
 
+## Released Nodule Spotter (MoE Detection)
+
+The public detection release provides the complete backend-independent MoE
+pipeline and three lung-nodule experts: RetinaNet R18-FPN, Faster R-CNN
+R50-FPN, and DINO R50 4-scale. Their configs and inference checkpoints are
+available from
+[Hugging Face](https://huggingface.co/YangC777/LungNoduleAgent/tree/main/DetectionModel);
+the release config pins the artifact revision and verifies checkpoint hashes.
+
+```bash
+pip install -r nodule_spotter/requirements-detection.txt
+python -m nodule_spotter.main \
+  --config nodule_spotter/configs/moe_detection_release.yaml \
+  --slices-dir /path/to/grayscale-ct-slices \
+  --out-dir outputs/moe-detection
+```
+
+See the [Nodule Spotter guide](nodule_spotter/README.md) for environment setup,
+MoE consensus settings, output semantics, and adapters for local MMDetection,
+YOLO, or custom experts.
+
+---
+
 ## Architecture
 
 ```

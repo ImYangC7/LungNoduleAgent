@@ -36,8 +36,8 @@ def build_detector(spec: dict) -> BaseDetector:
     The ``type`` key selects the implementation:
       - ``"classical"``   — :class:`ClassicalBlobDetector` (default)
       - ``"yolo"``        — :class:`YoloNoduleDetector`; requires ``weights_path``
-      - ``"mmdet"``       — :class:`MMDetInferencer`; requires local
-                            ``config_path`` and ``checkpoint_path``
+      - ``"mmdet"``       — :class:`MMDetInferencer`; accepts either local
+                            paths or a pinned Hugging Face artifact pair
       - ``"custom"``      — any importable class; requires ``class`` key
                             (e.g. ``"mypackage.submodule.MyDetector"``)
       - registered names  — any type added via :func:`register_detector`
