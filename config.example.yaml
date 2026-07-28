@@ -29,6 +29,7 @@ stages:
   # detectors: run in parallel; results are merged via DBSCAN clustering.
   #   type: classical  — blob-based detector, no weights or GPU needed (default)
   #   type: yolo       — YOLOv5/v8/v11 checkpoint; requires: pip install ultralytics
+  #   type: mmdet      — local MMDetection config/checkpoint pair
   #   type: custom     — any importable class; add class + constructor kwargs
   #
   # panel: VLM judge that scores each cluster and filters false positives.
@@ -39,9 +40,17 @@ stages:
       - type: classical
       # - type: yolo
       #   weights_path: /path/to/yolo_lung.pt
+      # - type: mmdet
+      #   config_path: /path/to/model.py
+      #   checkpoint_path: /path/to/model.pth
+    max_concurrency: 1
+    fail_fast: true
     cluster_eps: 0.5
-    cluster_min_samples: 2
+    cluster_min_samples: 1
+    # The default smoke roster has one detector. Set to 2 for a real MoE.
+    cluster_min_unique_experts: 1
     iou_threshold: 0.3
+    max_masks: 1
     panel:
       model: gpt-4o
       api_base: https://api.openai.com/v1

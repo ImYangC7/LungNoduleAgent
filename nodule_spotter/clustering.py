@@ -69,9 +69,12 @@ class MaskClusterer:
         equivalent to an IoU threshold of 0.5 (`τ = 1 − ε`). Smaller
         eps = stricter grouping.
     min_samples :
-        DBSCAN MinPts. The paper implicitly uses this to drop "one
-        detector hallucinated alone" cases — set to 2 so at least two
-        detectors must agree before a region is promoted to a cluster.
+        DBSCAN MinPts. This counts proposals, not distinct experts.
+    min_unique_experts :
+        Minimum number of distinct detector sources required for a valid
+        cluster. This is the cross-expert agreement constraint. The class
+        default remains ``1`` for existing single-detector callers; MoE
+        configurations should set it to ``2`` or more.
     binarize_threshold :
         After averaging member masks pixel-wise, threshold to a binary
         final mask at this value (paper uses 0.5).
@@ -79,7 +82,14 @@ class MaskClusterer:
 
     eps: float = 0.5
     min_samples: int = 2
+    min_unique_experts: int = 1
     binarize_threshold: float = 0.5
+
+    def __post_init__(self) -> None:
+        if self.min_samples < 1:
+            raise ValueError("min_samples must be >= 1")
+        if self.min_unique_experts < 1:
+            raise ValueError("min_unique_experts must be >= 1")
 
     # ── Main entry point ────────────────────────────────────────────
 
@@ -104,18 +114,22 @@ class MaskClusterer:
             if lab == -1:
                 noise.append(idx)
             else:
-                clusters.setdefault(lab, []).append(idx)
+                clusters.setdefault(int(lab), []).append(idx)
 
         results: list[ClusterResult] = []
         for lab, indices in sorted(clusters.items()):
             members = [candidates[i] for i in indices]
             avg = self._average_and_binarize([m.mask for m in members])
+            has_expert_consensus = (
+                len({member.source for member in members})
+                >= self.min_unique_experts
+            )
             results.append(
                 ClusterResult(
                     cluster_id=lab,
                     members=members,
                     averaged_mask=avg,
-                    is_noise=False,
+                    is_noise=not has_expert_consensus,
                 )
             )
 

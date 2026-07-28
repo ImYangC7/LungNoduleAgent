@@ -36,6 +36,8 @@ def build_detector(spec: dict) -> BaseDetector:
     The ``type`` key selects the implementation:
       - ``"classical"``   — :class:`ClassicalBlobDetector` (default)
       - ``"yolo"``        — :class:`YoloNoduleDetector`; requires ``weights_path``
+      - ``"mmdet"``       — :class:`MMDetInferencer`; requires local
+                            ``config_path`` and ``checkpoint_path``
       - ``"custom"``      — any importable class; requires ``class`` key
                             (e.g. ``"mypackage.submodule.MyDetector"``)
       - registered names  — any type added via :func:`register_detector`
@@ -53,6 +55,10 @@ def build_detector(spec: dict) -> BaseDetector:
         from nodule_spotter.detectors.yolo import YoloNoduleDetector
         return YoloNoduleDetector(**spec)
 
+    if dtype == "mmdet":
+        from nodule_spotter.inference import MMDetInferencer
+        return MMDetInferencer(**spec)
+
     if dtype == "custom":
         class_path = spec.pop("class")
         module_name, cls_name = class_path.rsplit(".", 1)
@@ -64,7 +70,7 @@ def build_detector(spec: dict) -> BaseDetector:
 
     raise ValueError(
         f"Unknown detector type {dtype!r}. "
-        f"Built-in types: classical, yolo, custom. "
+        f"Built-in types: classical, yolo, mmdet, custom. "
         f"Registered: {sorted(_REGISTRY) or '(none)'}."
     )
 

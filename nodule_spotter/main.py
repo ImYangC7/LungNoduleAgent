@@ -26,7 +26,7 @@ sys.path.insert(0, str(_THIS.parent))
 import numpy as np  # noqa: E402
 
 from nodule_spotter.clustering import MaskClusterer  # noqa: E402
-from nodule_spotter.detectors.placeholders import default_experts  # noqa: E402
+from nodule_spotter.detectors import build_detector  # noqa: E402
 from nodule_spotter.judging_panel import JudgingPanel, VLMJudge  # noqa: E402
 from nodule_spotter.moe import MixtureOfExperts  # noqa: E402
 from nodule_spotter.pipeline import NoduleSpotter  # noqa: E402
@@ -88,10 +88,16 @@ async def run(args: argparse.Namespace) -> None:
     settings = SpotterSettings.load(args.config)
     print(settings.describe())
 
-    moe = MixtureOfExperts(default_experts())
+    detectors = [build_detector(spec) for spec in settings.detectors]
+    moe = MixtureOfExperts(
+        detectors,
+        max_concurrency=settings.max_concurrency,
+        fail_fast=settings.fail_fast,
+    )
     clusterer = MaskClusterer(
         eps=settings.clustering.eps,
         min_samples=settings.clustering.min_samples,
+        min_unique_experts=settings.clustering.min_unique_experts,
         binarize_threshold=settings.clustering.binarize_threshold,
     )
     judges = [
@@ -102,11 +108,20 @@ async def run(args: argparse.Namespace) -> None:
         )
         for j in settings.panel.judges
     ]
-    panel = JudgingPanel(
-        judges=judges,
-        accept_threshold=settings.panel.accept_threshold,
+    panel = (
+        JudgingPanel(
+            judges=judges,
+            accept_threshold=settings.panel.accept_threshold,
+        )
+        if judges
+        else None
     )
-    spotter = NoduleSpotter(moe=moe, clusterer=clusterer, panel=panel)
+    spotter = NoduleSpotter(
+        moe=moe,
+        clusterer=clusterer,
+        panel=panel,
+        max_masks=settings.max_masks,
+    )
 
     slices_dir = Path(args.slices_dir)
     out_dir = Path(args.out_dir)
