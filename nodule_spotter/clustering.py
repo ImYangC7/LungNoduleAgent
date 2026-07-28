@@ -63,8 +63,10 @@ class MaskClusterer:
         DBSCAN neighborhood radius in IoU-distance units. ``eps=0.5`` is
         equivalent to an IoU threshold of 0.5 (`τ = 1 − ε`).
     min_samples :
-        DBSCAN MinPts. Set to 2 so at least two detectors must agree
-        before a region is promoted to a cluster.
+        DBSCAN MinPts. This counts proposals, not distinct experts.
+    min_unique_experts :
+        Minimum number of distinct detector sources required for a valid
+        cluster. This is the actual cross-expert agreement constraint.
     binarize_threshold :
         After averaging member masks pixel-wise, threshold to a binary
         final mask at this value (paper uses 0.5).
@@ -72,12 +74,17 @@ class MaskClusterer:
 
     eps: float = 0.5
     min_samples: int = 2
+    min_unique_experts: int = 2
     binarize_threshold: float = 0.5
 
     def cluster(self, candidates: list[MaskCandidate]) -> list[ClusterResult]:
         """Group overlapping candidate masks and return per-cluster results."""
         if not candidates:
             return []
+        if self.min_samples < 1:
+            raise ValueError("min_samples must be >= 1")
+        if self.min_unique_experts < 1:
+            raise ValueError("min_unique_experts must be >= 1")
 
         masks = [c.mask for c in candidates]
         D = pairwise_distance_matrix(masks)
@@ -95,12 +102,16 @@ class MaskClusterer:
         for lab, indices in sorted(clusters.items()):
             members = [candidates[i] for i in indices]
             avg = self._average_and_binarize([m.mask for m in members])
+            has_expert_consensus = (
+                len({member.source for member in members})
+                >= self.min_unique_experts
+            )
             results.append(
                 ClusterResult(
                     cluster_id=lab,
                     members=members,
                     averaged_mask=avg,
-                    is_noise=False,
+                    is_noise=not has_expert_consensus,
                 )
             )
 

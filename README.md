@@ -2,7 +2,7 @@
 
 Collaborative multi-agent system for precision diagnosis of lung nodules on
 CT scans. Re-implementation of the three-module clinical workflow proposed in
-[_LungNoduleAgent_ (Yang et al., arXiv:2511.21042)](docs/lungnoduleagent.pdf):
+[_LungNoduleAgent_ (Yang et al., arXiv:2511.21042)](https://arxiv.org/abs/2511.21042):
 
 ```
 CT volume ──► ① Nodule Spotter ──► ② Simulated Radiologist ──► ③ Doctor Agent System ──► Final Diagnosis
@@ -11,7 +11,7 @@ CT volume ──► ① Nodule Spotter ──► ② Simulated Radiologist ─�
               + VLM Judging Panel
 ```
 
-See `docs/mainfigure.jpg` for the full architecture diagram.
+See `static/main_figure.jpg` for the full architecture diagram.
 
 ---
 
@@ -23,7 +23,7 @@ See `docs/mainfigure.jpg` for the full architecture diagram.
 | ② | **Simulated Radiologist** | `simulated_radiologist/` | Mask-conditioned region captioner. LLaVA-style VLM (SigLIP + Context Provider + LLaMA) fine-tuned on lung nodules, producing a localized CT report per `(image, mask)` pair. |
 | ③ | **Doctor Agent System** | `lung_agents/` | 3–5 heterogeneous specialist agents (Radiologist / Pathologist / Oncologist / …) debate over the image + CT report. Grounded on a Microsoft GraphRAG knowledge base built from IASLC / WHO / Lung-RADS guidelines. Consensus → final AIS / MIA / IAC diagnosis. |
 | — | Shared framework | `EasyAgent/` | ReAct / Tool / Sandbox agent scaffolding used by module ③ (and by the judging panel in ①). |
-| — | Dataset + KB | `shenzhen_processed/` | 1616 annotated CT slices + ground-truth masks, class labels, structured pathology table, and the pre-indexed GraphRAG KB. |
+| — | Private data | Not distributed | The private clinical images, annotations, and derived patient-level artifacts are not part of this repository. |
 
 ---
 
@@ -33,9 +33,7 @@ See `docs/mainfigure.jpg` for the full architecture diagram.
 lnagent/
 ├── README.md                           (this file)
 ├── .gitignore
-├── docs/
-│   ├── lungnoduleagent.pdf             the paper
-│   └── mainfigure.jpg                  architecture figure
+├── static/                              paper figures
 │
 ├── EasyAgent/                          shared agent framework
 │
@@ -45,7 +43,7 @@ lnagent/
 │   ├── clustering.py   DBSCAN over 1 - IoU
 │   ├── judging_panel.py  VLM consensus (sign × confidence)
 │   ├── pipeline.py     NoduleSpotter orchestrator
-│   └── evaluate_detection.py / train_detection.py / main.py  CLIs
+│   └── evaluate_detection.py / train.py / main.py  CLIs
 │
 ├── simulated_radiologist/              ② Simulated Radiologist
 │   ├── dam/                            model source (LLaVA + SigLIP + ContextProvider)
@@ -65,13 +63,7 @@ lnagent/
 │   ├── config.example.yaml             template (copy to config.yaml + fill in key)
 │   └── INSIGHTS.md                     experimental log: what works, what doesn't
 │
-└── shenzhen_processed/                 dataset
-    ├── images/        [gitignored]     1616 × 512×512 CT slices (PNG)
-    ├── masks/         [gitignored]     1616 × 512×512 binary GT masks
-    ├── lung_class.xlsx                 AIS / MIA / IAC ground-truth labels
-    ├── tabular_info_eng.xlsx           structured per-case clinical annotations
-    ├── lung_graphrag/                  pre-indexed GraphRAG KB (entities/relationships/communities)
-    └── lung_kb*/                       chunked KB (for embedding-based retrieval)
+└── data/                               user-provided data (gitignored)
 ```
 
 ---
@@ -80,64 +72,32 @@ lnagent/
 
 The three modules are independently runnable and can be composed end-to-end.
 
-### ① Nodule Spotter — detection + clustering evaluation
+### ① Nodule Spotter — released detector ensemble
 
-No LLM API required when `panel=None`. Uses MoE → DBSCAN and computes IoU / Dice / recall against the GT masks.
+The public detector release contains RetinaNet, Faster R-CNN, and DINO
+inference checkpoints, available from the
+[Hugging Face DetectionModel release](https://huggingface.co/YangC777/LungNoduleAgent/tree/main/DetectionModel).
+The code uses an MoE-style parallel detector ensemble; it does not contain a
+learned sparse router.
 
-```bash
-# Swap in a real lung-nodule YOLO checkpoint for meaningful numbers.
-python -m nodule_spotter.evaluate_detection \
-    --images-dir  shenzhen_processed/images \
-    --masks-dir   shenzhen_processed/masks \
-    --detector    "yolo+classical" \
-    --yolo-weights path/to/lung_yolov5s.pt \
-    --cluster-min-samples 2 \
-    --iou-threshold 0.3
-```
-
-Classical-only baseline (no torch / no weights needed) for pipeline smoke tests:
+Install a PyTorch build appropriate for the target CUDA runtime, then:
 
 ```bash
-python -m nodule_spotter.evaluate_detection \
-    --images-dir shenzhen_processed/images --masks-dir shenzhen_processed/masks \
-    --detector classical --cluster-min-samples 1 --limit 50
+pip install -e ".[detection]"
+
+python -m nodule_spotter.main \
+  --config nodule_spotter/configs/moe_detection_release.yaml \
+  --slices-dir /path/to/grayscale-ct-slices \
+  --out-dir outputs/moe-detection
 ```
 
-### ① Nodule Spotter — train a YOLO detector
+The pinned Hugging Face artifacts are downloaded lazily on first inference.
+The default release configuration runs detectors sequentially to limit GPU
+memory use, filters all three models to nodule class `0`, and requires
+agreement from at least two distinct experts.
 
-Builds a COCO-format dataset from `(image, binary mask)` pairs, where each
-connected component in the mask is converted to one bounding box annotation.
-
-```bash
-python -m nodule_spotter.train_detection \
-    --images-dir shenzhen_processed/images \
-    --masks-dir shenzhen_processed/masks \
-    --dataset shenzhen_processed \
-    --dataset-out-dir data/shenzhen_processed \
-    --out-dir nodule_spotter_runs/yolo/shenzhen_processed \
-    --epochs 80 --imgsz 640 --batch 16
-```
-
-After training, the best checkpoint is saved under:
-`nodule_spotter_runs/yolo/shenzhen_processed/runs/<run-name>/weights/best.pt`
-
-Prepared dataset artifacts are saved under:
-`data/shenzhen_processed/dataset/`
-
-One command for training + automatic evaluation:
-
-```bash
-python -m nodule_spotter.train_detection \
-    --images-dir shenzhen_processed/images \
-    --masks-dir shenzhen_processed/masks \
-    --dataset shenzhen_processed \
-    --dataset-out-dir data/shenzhen_processed \
-    --out-dir nodule_spotter_runs/yolo/shenzhen_processed \
-    --epochs 80 --imgsz 640 --batch 16 \
-    --eval-after-train \
-    --eval-detector yolo \
-    --eval-cluster-min-samples 1
-```
+Optional Ultralytics YOLO models can be supplied separately with
+`type: yolo`; no lung-nodule YOLO checkpoint is included in this release.
 
 ### ② Simulated Radiologist — localized CT report generation
 
@@ -190,7 +150,8 @@ summary debate is the empirically strongest configuration (MIA recall
 | Module | Minimal install |
 |---|---|
 | ① Nodule Spotter — classical only | `numpy`, `pillow`, `scikit-learn` |
-| ① Nodule Spotter — YOLO + VLM panel | `+ torch`, `ultralytics`, `litellm` |
+| ① Nodule Spotter — released MMDetection ensemble | `pip install -e ".[detection]"` after installing the appropriate PyTorch build |
+| ① Nodule Spotter — optional YOLO | `pip install -e ".[yolo]"` |
 | ② Simulated Radiologist | `torch`, `transformers`, `peft`, `pillow`; `fastapi + uvicorn` for the server |
 | ③ Doctor Agent System | `litellm`, `pyyaml`, `pandas`, `openpyxl`; optionally `graphrag`, `lancedb` |
 

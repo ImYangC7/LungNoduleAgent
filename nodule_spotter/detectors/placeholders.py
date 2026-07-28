@@ -5,8 +5,8 @@ Replace each ``detect`` body with a real model when ready. The
 :class:`BaseDetector` subclass, so plugging in a real implementation
 is a one-file change.
 
-Three stubs are provided on purpose — the paper uses N parallel experts
-and the clustering/voting logic only becomes meaningful for N ≥ 2.
+These legacy stubs are retained only for downstream compatibility. They are
+not used by the public CLI or the released three-expert configuration.
 """
 from __future__ import annotations
 
@@ -39,14 +39,10 @@ class CenterPointNoduleDetector(BaseDetector):
 
 
 def default_experts() -> list[BaseDetector]:
-    """Return the default three-expert roster used by the MoE.
+    """Return legacy interface-only stubs.
 
-    The YOLO expert lives in :mod:`nodule_spotter.detectors.yolo` and
-    needs an ``ultralytics`` install plus a weights path, so it is NOT
-    included by default. Build it explicitly::
-
-        from nodule_spotter.detectors import YoloNoduleDetector
-        experts = [YoloNoduleDetector("path/to/lung_nodule_yolov5.pt"), ...]
+    Do not use this helper for inference. Use ``build_detector`` with the
+    tracked release configuration instead.
     """
     return [
         DetrNoduleDetector(),

@@ -6,11 +6,22 @@ Usage sketch::
         NoduleSpotter, MixtureOfExperts, MaskClusterer,
         JudgingPanel, VLMJudge,
     )
-    from nodule_spotter.detectors import default_experts
+    from nodule_spotter.detectors import build_detector
 
+    detectors = [
+        build_detector({
+            "type": "mmdet",
+            "config_path": "config.py",
+            "checkpoint_path": "checkpoint.pth",
+            "name": "detector-a",
+            "class_ids": [0],
+        }),
+    ]
     spotter = NoduleSpotter(
-        moe=MixtureOfExperts(default_experts()),
-        clusterer=MaskClusterer(eps=0.5, min_samples=2),
+        moe=MixtureOfExperts(detectors),
+        clusterer=MaskClusterer(
+            eps=0.5, min_samples=1, min_unique_experts=1
+        ),
         panel=JudgingPanel(judges=[VLMJudge("gpt-4o", model=...)]),
         max_masks=1,  # at most one nodule mask per slice (default)
     )

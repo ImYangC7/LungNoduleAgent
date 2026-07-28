@@ -9,12 +9,11 @@ def parse_args():
     parser = argparse.ArgumentParser(description='COCO转YOLO格式，支持train/val/test同时处理')
     parser.add_argument('--splits', nargs='+', default=['train','val','test'],
                         help='要处理的数据集分割，支持train val test')
-    parser.add_argument('--coco_dir', type=str, default='/data3/wangchangmiao/jinhui/lnagent/beida_coco',
+    parser.add_argument('--coco_dir', type=str, default='data/beida_coco',
                         help='COCO标注文件所在目录')
-    parser.add_argument('--img_dir', type=str, default='/data3/wangchangmiao/jinhui/lnagent/beida_processed/images',
+    parser.add_argument('--img_dir', type=str, default='data/beida_processed/images',
                         help='原始图片目录')
-    parser.add_argument('--out_dir', type=str, default='lo' \
-    'beida_processed/dataset',
+    parser.add_argument('--out_dir', type=str, default='data/beida_yolo',
                         help='输出YOLO数据集根目录')
     return parser.parse_args()
 

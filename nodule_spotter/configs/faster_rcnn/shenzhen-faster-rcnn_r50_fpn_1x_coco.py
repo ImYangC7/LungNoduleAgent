@@ -4,4 +4,4 @@ _base_ = [
     '../_base_/schedules/schedule_1x.py', '../_base_/default_runtime.py'
 ]
 
-work_dir = '/data3/wangchangmiao/jinhui/lnagent/nodule_spotter_run/shenzhen-faster-rcnn'
+work_dir = 'outputs/shenzhen-faster-rcnn'

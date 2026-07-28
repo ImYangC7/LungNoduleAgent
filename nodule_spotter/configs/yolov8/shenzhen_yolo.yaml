@@ -1,5 +1,5 @@
-# YOLOv8 数据集配置，适配 beida_yolo
-path: /data3/wangchangmiao/jinhui/lnagent/beida_yolo
+# YOLOv8 dataset configuration for the Shenzhen cohort.
+path: data/shenzhen_yolo
 train: train/images
 val: val/images
 test: test/images

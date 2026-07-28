@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-先读外院北大测试肺癌总表中的ID编号，再通过匹配表找到患者姓名，最后在 CT 目录中匹配 DICOM，mask转为黑白 PNG（mask）
+读取病例表中的 ID 编号，再通过用户提供的映射表定位 CT 目录，mask 转为黑白 PNG（mask）
 和image转为灰度 PNG（image）。最后保存的 PNG 结构如下：
 
 输出结构：
@@ -9,8 +9,8 @@
         {case_id}.png
     images/
         {case_id}.png
-    外院北大测试肺癌总表2025-3-2 - 提交版.xlsx
-    外院北大匹配表.csv
+    cases.xlsx
+    case_mapping.csv
 """
 
 import os
@@ -23,7 +23,6 @@ from PIL import Image
 import argparse
 import pandas as pd
 import shutil
-BASE_DIR = '/data3/wangchangmiao/jinhui/lnagent/beida_raw'
 
 # 靶区目录 -> (CT目录, 输出子目录名)
 CATEGORY_MAP = {
@@ -235,13 +234,19 @@ def iter_cases(mask_category_dir):
 
 def main():
     parser = argparse.ArgumentParser(description='beida mask/dicom to png')
+    parser.add_argument('--base-dir', type=str, required=True,
+                        help='原始 CT、mask 和映射文件的根目录')
     parser.add_argument('--output_dir', type=str, required=True, help='输出目录')
-    parser.add_argument('--excel', type=str, default="/data3/wangchangmiao/jinhui/lnagent/beida_raw/外院北大测试肺癌总表2025-3-2 - 提交版.xlsx", help='病例总表excel路径')
+    parser.add_argument('--excel', type=str, required=True,
+                        help='病例总表 Excel 路径')
+    parser.add_argument('--mapping-csv', type=str, required=True,
+                        help='病例 ID 到 CT 目录名的映射 CSV')
     args = parser.parse_args()
+    base_dir = args.base_dir
     output_dir = args.output_dir
     excel_path = args.excel
 
-    csv_path = os.path.join(BASE_DIR, '外院北大匹配表.csv')
+    csv_path = args.mapping_csv
     id_to_name = read_csv_mapping(csv_path)
     print(f"匹配表加载完成，共 {len(id_to_name)} 条记录")
     df = pd.read_excel(excel_path)
@@ -262,7 +267,7 @@ def main():
         # 查找mask（所有靶区目录）
         seg_path = None
         for mask_dir in ['浸润前病变靶区', '浸润型腺癌靶区', '微浸润腺癌靶区']:
-            mask_base = os.path.join(BASE_DIR, mask_dir)
+            mask_base = os.path.join(base_dir, mask_dir)
             sub_dir = os.path.join(mask_base, case_id, f'{case_id}.seg.nrrd')
             flat_file = os.path.join(mask_base, f'{case_id}.seg.nrrd')
             if os.path.isfile(sub_dir):
@@ -279,13 +284,13 @@ def main():
         # 查找DICOM（所有CT目录）
         dicom_index = []
         for ct_dir in ['浸润前', '浸润', '微浸润']:
-            ct_base = os.path.join(BASE_DIR, ct_dir)
+            ct_base = os.path.join(base_dir, ct_dir)
             dicom_dir = find_dicom_dir(ct_base, patient_name)
             if dicom_dir:
                 dicom_index = load_dicom_z_index(dicom_dir)
                 break
         if not dicom_index:
-            print(f"  [WARN]  {case_id} {patient_name}: 未找到DICOM目录，跳过")
+            print(f"  [WARN]  {case_id}: 未找到DICOM目录，跳过")
             skipped += 1
             continue
 
