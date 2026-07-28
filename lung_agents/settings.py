@@ -1,36 +1,8 @@
-"""Centralized model configuration for the lung_agents multi-agent system.
+"""Model configuration for the lung_agents multi-agent system.
 
-This module is the **single source of truth** for which LLM endpoint /
-API key / model id every component uses. The default config file is
-``lung_agents/config.yaml`` and is shaped like::
-
-    defaults:
-      api_base: https://newapi.deepwisdom.ai/v1
-      api_key:  sk-...
-      model:    gpt-4o
-    roles:
-      judge_agents:
-        model: gpt-4o
-      summary_agent:
-        model: gpt-4o
-      graphrag:
-        llm:
-          model: gpt-4o
-        embedding:
-          model: text-embedding-3-small
-
-Per-role values inherit from ``defaults`` — only the fields that differ
-need to be overridden in each role block.
-
-Programmatic use::
-
-    from lung_agents.settings import Settings
-    settings = Settings.load()
-    judge_model = settings.judge.litellm_model()
-    summary_model = settings.summary.litellm_model()
-
-The ``ModelSpec`` and ``Settings`` dataclasses are deliberately tiny —
-this file is configuration plumbing, nothing more.
+Loads from lung_agents/config.yaml. Each role (judge_agents, summary_agent,
+graphrag.llm, graphrag.embedding) inherits from the ``defaults`` block and
+can override individual fields.
 """
 from __future__ import annotations
 
@@ -39,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from easyagent.model.litellm_model import LiteLLMModel
+from agentbase.model.litellm_model import LiteLLMModel
 
 
 DEFAULT_CONFIG_PATH = Path(__file__).parent / "config.yaml"

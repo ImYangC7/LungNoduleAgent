@@ -117,7 +117,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(debug=True, lifespan=lifespan)
+app = FastAPI(debug=False, lifespan=lifespan)
 
 
 async def convert_generator_to_async(gen: Generator) -> AsyncGenerator:
@@ -187,8 +187,6 @@ async def chat_completions(request: ChatCompletionRequest):
             assert len(images) == 1, "Only one image with mask is supported"
             query = f"{DEFAULT_IMAGE_TOKEN}\n{query}"
 
-        # Print the query for debugging
-        # print(f"Query: {query}")
 
         pils = [process_rgba_image(image) for image in images]
 

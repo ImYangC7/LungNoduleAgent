@@ -19,25 +19,11 @@ Axes evaluated:
   * adjacent_set    (multi-label: vascular convergence / pleural indentation / none)
 
 Usage:
-  # Training-style eval with GT masks (upper bound):
   python training/evaluate_finetuned.py \
       --model-path checkpoints/dam_lung_pathology_v5/final \
-      --eval-manifest ../shenzhen_processed/lung_eval_split.jsonl \
-      --images-dir ../shenzhen_processed/images \
-      --masks-dir  ../shenzhen_processed/masks \
+      --eval-manifest training/lung_eval_split.jsonl \
       --temperature 0.0 --top-p 1.0 --dtype bf16 \
       --out-csv training/eval_v5_bf16.csv
-
-  # Pipeline eval with PRED masks from nodule_spotter (stage-1 test):
-  python training/evaluate_finetuned.py \
-      --model-path checkpoints/dam_lung_tierA/final \
-      --eval-manifest ../shenzhen_processed/lung_eval_split.jsonl \
-      --images-dir ../shenzhen_processed/images \
-      --masks-dir  ../nodule_spotter_eval/shenzhen_test_pred \
-      --temperature 0.0 --top-p 1.0 --dtype bf16
-
-Eval manifests MUST come from COCO test
-(``split_manifest_from_coco.py`` → lung_eval_split.jsonl).
 """
 import argparse
 import json
@@ -166,26 +152,14 @@ def mode_collapse_rate(pred_list, axis, mode_value):
     return sum(1 for p in pred_list if p.get(axis) == mode_value) / max(n, 1)
 
 
-def resolve_input_path(directory, filename):
-    """Resolve older uppercase manifest entries against lowercase PNG assets."""
-    exact = os.path.join(directory, filename)
-    if os.path.exists(exact):
-        return exact
-    lower = os.path.join(directory, filename.lower())
-    return lower if filename.lower() != filename and os.path.exists(lower) else exact
-
-
 # -------------------- main --------------------
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model-path", required=True)
-    ap.add_argument("--eval-manifest", default="training/lung_eval_split.jsonl",
-                    help="COCO-aligned TEST split (lung_eval_split.jsonl).")
-    ap.add_argument("--images-dir", default="/home/gyf/yc/lnagent/shenzhen_processed/images")
-    ap.add_argument("--masks-dir",  default="/home/gyf/yc/lnagent/shenzhen_processed/masks",
-                    help="GT masks for oracle eval, or nodule_spotter PRED masks "
-                         "for end-to-end pipeline eval.")
+    ap.add_argument("--eval-manifest", default="training/lung_eval_split.jsonl")
+    ap.add_argument("--images-dir", default="./shenzhen_processed/images")
+    ap.add_argument("--masks-dir",  default="./shenzhen_processed/masks")
     ap.add_argument("--out-csv", default=None)
     ap.add_argument("--temperature", type=float, default=0.2)
     ap.add_argument("--top-p", type=float, default=0.5)
@@ -239,8 +213,8 @@ def main():
 
     gts, preds, out_rows = [], [], []
     for i, r in enumerate(records):
-        img = Image.open(resolve_input_path(args.images_dir, r["image"])).convert("RGB")
-        msk = Image.open(resolve_input_path(args.masks_dir, r["mask"])).convert("L")
+        img = Image.open(os.path.join(args.images_dir, r["image"])).convert("RGB")
+        msk = Image.open(os.path.join(args.masks_dir,  r["mask" ])).convert("L")
         query = f"<image>\n{r['prompt']}"
         try:
             out = dam.get_description(

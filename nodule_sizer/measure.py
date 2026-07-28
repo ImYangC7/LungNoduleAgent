@@ -44,13 +44,6 @@ from PIL import Image
 from scipy.ndimage import label as ndlabel
 from scipy.spatial import ConvexHull, QhullError
 
-# Shenzhen CT crop calibration (LungNoduleAgent validate.py).
-DEFAULT_PIXEL_SPACING_CM = 0.02806
-
-SIZE_SENTENCE = (
-    "Nodule size: long diameter {long:.2f} cm, short diameter {short:.2f} cm."
-)
-
 
 @dataclass
 class NoduleSize:
@@ -99,47 +92,6 @@ class NoduleSize:
             f"long={self.long_px:.1f} px  short={self.ellipse_short_px:.1f} px"
             f"  (caliper long | ellipse short)"
         )
-
-    def size_suffix(self) -> str | None:
-        """Paper-style sentence for appending to a radiology report."""
-        long_cm = self.best_long_cm
-        short_cm = self.best_short_cm
-        if long_cm is None or short_cm is None:
-            return None
-        return SIZE_SENTENCE.format(long=round(long_cm, 2), short=round(short_cm, 2))
-
-
-def size_to_dict(size: NoduleSize | None) -> dict:
-    """Flat dict for JSONL / production_infer rows."""
-    if size is None:
-        return {
-            "long_diameter_cm": None,
-            "short_diameter_cm": None,
-            "long_diameter_px": None,
-            "short_diameter_px": None,
-            "ellipse_long_px": None,
-            "ellipse_short_px": None,
-            "area_px": None,
-            "pixel_spacing_cm": None,
-            "size_suffix": None,
-        }
-    long_cm = (
-        round(size.best_long_cm, 2) if size.best_long_cm is not None else None
-    )
-    short_cm = (
-        round(size.best_short_cm, 2) if size.best_short_cm is not None else None
-    )
-    return {
-        "long_diameter_cm": long_cm,
-        "short_diameter_cm": short_cm,
-        "long_diameter_px": round(size.best_long_px, 2),
-        "short_diameter_px": round(size.best_short_px, 2),
-        "ellipse_long_px": round(size.ellipse_long_px, 2),
-        "ellipse_short_px": round(size.ellipse_short_px, 2),
-        "area_px": int(size.area_px),
-        "pixel_spacing_cm": size.pixel_spacing_cm,
-        "size_suffix": size.size_suffix(),
-    }
 
 
 # ── Low-level helpers ───────────────────────────────────────────────────
@@ -285,7 +237,7 @@ class NoduleMeasurer:
 
         m = NoduleMeasurer()
         m.calibrate(
-            "shenzhen_processed/lung_reports_with_size.jsonl",
+            "lung_agents/lung_reports_with_size.jsonl",
             "shenzhen_processed/masks",
         )
         print(m.measure("shenzhen_processed/masks/P012345.png"))

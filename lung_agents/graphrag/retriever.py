@@ -46,9 +46,6 @@ class RetrievedChunk:
         head_bits = [f"id={self.chunk_id}"]
         if self.source:
             head_bits.append(f"source={self.source}")
-        axis = (self.metadata or {}).get("axis")
-        if axis:
-            head_bits.append(f"axis={axis}")
         if self.score:
             head_bits.append(f"score={self.score:.3f}")
         if self.entities:

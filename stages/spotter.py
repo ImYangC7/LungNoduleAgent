@@ -33,15 +33,10 @@ class SpotterStage(BaseStage):
         if not detectors:
             raise RuntimeError("No detectors configured in spotter.detectors.")
 
-        moe = MixtureOfExperts(
-            detectors,
-            max_concurrency=self._cfg.max_concurrency,
-            fail_fast=self._cfg.fail_fast,
-        )
+        moe = MixtureOfExperts(detectors)
         clusterer = MaskClusterer(
             eps=self._cfg.cluster_eps,
             min_samples=self._cfg.cluster_min_samples,
-            min_unique_experts=self._cfg.cluster_min_unique_experts,
         )
 
         panel = None
@@ -59,12 +54,7 @@ class SpotterStage(BaseStage):
             )
             panel = JudgingPanel(judges=[VLMJudge(name="vlm_judge", model=panel_model)])
 
-        spotter = NoduleSpotter(
-            moe=moe,
-            clusterer=clusterer,
-            panel=panel,
-            max_masks=self._cfg.max_masks,
-        )
+        spotter = NoduleSpotter(moe=moe, clusterer=clusterer, panel=panel)
         img = np.array(Image.open(case.image_path).convert("L"), dtype=np.float32)
         result = await spotter.spot_slice(img)
 

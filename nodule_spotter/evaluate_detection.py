@@ -1,27 +1,32 @@
-"""Detection evaluation for the Nodule Spotter pipeline.
+"""Detection-only evaluation harness for the Nodule Spotter pipeline.
 
-Runs MMDet inference -> Mask Clustering (-> optional Judging Panel)
-over a directory of CT slices and compares results against ground-truth
-masks, reporting per-image and aggregate IoU / Dice / Recall.
+This script runs MoE + Mask Clustering (and optionally the Judging
+Panel) over a directory of CT slices and compares the final masks
+against ground-truth masks, reporting per-image and aggregate IoU,
+Dice and recall statistics.
 
-Basic usage (single model):
+Example — classical baseline, no LLM judge, 50 slices::
+
     python -m nodule_spotter.evaluate_detection \
-        --images-dir beida_processed/images \
-        --masks-dir beida_processed/masks \
-        --config  nodule_spotter_run/beida-retinanet/beida-retinanet_r18_fpn_1x_coco.py \
-        --weights nodule_spotter_run/beida-retinanet/best_coco_bbox_mAP_epoch_12.pth
+        --images-dir  C:/…/shenzhen_processed/images \
+        --masks-dir   C:/…/shenzhen_processed/masks \
+        --limit 50 \
+        --detector    classical
 
-MoE with two models:
+Swap in real YOLO weights::
+
     python -m nodule_spotter.evaluate_detection \
-        --images-dir shenzhen_processed/images \
-        --masks-dir  shenzhen_processed/masks \
-        --config  nodule_spotter_run/shenzhen-retinanet/shenzhen-retinanet_r18_fpn_1x_coco.py \
-        --config  nodule_spotter_run/shenzhen-faster-rcnn/shenzhen-faster-rcnn_r50_fpn_1x_coco.py \
-        --config  nodule_spotter_run/shenzhen-dcnv2/shenzhen-faster-rcnn_r50_fpn_mdpool_1x_coco.py \
-        --weights nodule_spotter_run/shenzhen-retinanet/best_coco_bbox_mAP_epoch_12.pth \
-        --weights nodule_spotter_run/shenzhen-faster-rcnn/best_coco_bbox_mAP_epoch_12.pth \
-        --weights nodule_spotter_run/shenzhen-dcnv2/best_coco_bbox_mAP_epoch_12.pth \
-        --cluster-min-samples 2
+        --images-dir  C:/…/images --masks-dir C:/…/masks \
+        --detector    yolo \
+        --yolo-weights C:/…/lung_nodule_yolov5s.pt
+
+Two YOLO variants + classical as a three-expert MoE::
+
+    python -m nodule_spotter.evaluate_detection \
+        --images-dir  C:/…/images --masks-dir C:/…/masks \
+        --detector    yolo+yolo-seg+classical \
+        --yolo-weights C:/…/lung_nodule_yolov5s.pt \
+        --yolo-seg-weights C:/…/lung_nodule_yolov8s-seg.pt
 """
 from __future__ import annotations
 
@@ -37,29 +42,36 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+# Allow ``python -m nodule_spotter.evaluate_detection`` without installing.
 _THIS = Path(__file__).resolve().parent
-sys.path.insert(0, str(_THIS.parent / "EasyAgent"))
 sys.path.insert(0, str(_THIS.parent))
 
-from nodule_spotter.clustering import MaskClusterer
-from nodule_spotter.inference import MMDetInferencer
-from nodule_spotter.moe import MixtureOfExperts
-from nodule_spotter.pipeline import NoduleSpotter
-from nodule_spotter.types import SpotterOutput
+from nodule_spotter.clustering import MaskClusterer  # noqa: E402
+from nodule_spotter.detectors import (  # noqa: E402
+    BaseDetector,
+    ClassicalBlobDetector,
+)
+from nodule_spotter.moe import MixtureOfExperts  # noqa: E402
+from nodule_spotter.pipeline import NoduleSpotter  # noqa: E402
+from nodule_spotter.types import SpotterOutput  # noqa: E402
 
 logger = logging.getLogger("nodule_spotter.eval")
 
 
+# ── Metrics ───────────────────────────────────────────────────────────
+
 @dataclass
 class ImageMetrics:
+    """Per-image evaluation summary."""
+
     stem: str
     gt_area: int
     num_final_masks: int
     best_iou: float
     best_dice: float
-    union_iou: float
+    union_iou: float           # IoU of GT vs. OR of all final masks
     union_dice: float
-    hit: bool
+    hit: bool                  # best_iou >= iou_threshold
     num_candidates: int
     num_clusters: int
 
@@ -88,7 +100,7 @@ class AggregateMetrics:
     best_dice_sum: float = 0.0
     union_dice_sum: float = 0.0
     empty_prediction: int = 0
-    per_image: list = field(default_factory=list)
+    per_image: list[ImageMetrics] = field(default_factory=list)
 
     def add(self, m: ImageMetrics) -> None:
         self.images += 1
@@ -134,41 +146,76 @@ def dice(a: np.ndarray, b: np.ndarray) -> float:
     return 2.0 * int(np.logical_and(a, b).sum()) / s
 
 
-def build_inferencers(args: argparse.Namespace) -> list:
-    configs = args.config or []
-    weights = args.weights or []
-    if not configs:
-        raise SystemExit(
-            "At least one --config must be provided.\n"
-            "Example:\n"
-            "  --config nodule_spotter_run/beida-retinanet/beida-retinanet_r18_fpn_1x_coco.py\n"
-            "  --weights nodule_spotter_run/beida-retinanet/best_coco_bbox_mAP_epoch_12.pth"
-        )
-    if len(configs) != len(weights):
-        raise SystemExit(
-            f"--config has {len(configs)} entries but "
-            f"--weights has {len(weights)} entries -- they must match."
-        )
-    return MMDetInferencer.from_lists(
-        configs=configs,
-        weights=weights,
-        score_thr=args.score_thr,
-        box_mode=args.box_mode,
-        device=args.device,
-        class_ids=args.class_ids,
-    )
+# ── Detector roster ──────────────────────────────────────────────────
 
+def build_detectors(args: argparse.Namespace) -> list[BaseDetector]:
+    """Turn ``--detector`` into a concrete list of BaseDetector instances.
+
+    Accepted values (can be combined with ``+`` for MoE mode):
+      * ``classical`` — torch-free blob detector (default)
+      * ``classical2`` — a second classical detector with stricter params
+        (for testing DBSCAN when no ML stack is available)
+      * ``yolo``      — ``YoloNoduleDetector`` from ``--yolo-weights``
+      * ``yolo-seg``  — a second YOLO using ``--yolo-seg-weights``
+    """
+    kinds = [k.strip() for k in args.detector.split("+") if k.strip()]
+    detectors: list[BaseDetector] = []
+    for k in kinds:
+        if k == "classical":
+            detectors.append(ClassicalBlobDetector(
+                name="classical",
+                percentile=args.classical_percentile,
+                min_area=args.classical_min_area,
+                max_area=args.classical_max_area,
+                top_k=args.classical_top_k,
+            ))
+        elif k == "classical2":
+            detectors.append(ClassicalBlobDetector(
+                name="classical2",
+                percentile=max(99.0, args.classical_percentile - 0.5),
+                min_area=args.classical_min_area // 2,
+                max_area=args.classical_max_area,
+                top_k=max(1, args.classical_top_k - 2),
+                dilation_iters=2,
+            ))
+        elif k in {"yolo", "yolo-seg"}:
+            from nodule_spotter.detectors.yolo import YoloNoduleDetector
+            weights = (
+                args.yolo_weights if k == "yolo" else args.yolo_seg_weights
+            )
+            if not weights:
+                raise SystemExit(
+                    f"--detector includes {k!r} but "
+                    f"--{'yolo-weights' if k == 'yolo' else 'yolo-seg-weights'} "
+                    f"was not provided."
+                )
+            detectors.append(YoloNoduleDetector(
+                weights_path=weights,
+                name=k,
+                conf_threshold=args.yolo_conf,
+                box_mode=args.yolo_box_mode,  # type: ignore[arg-type]
+                device=args.yolo_device,
+            ))
+        else:
+            raise SystemExit(f"unknown --detector component: {k!r}")
+    if not detectors:
+        raise SystemExit("no detectors selected")
+    return detectors
+
+
+# ── IO ───────────────────────────────────────────────────────────────
 
 def load_grayscale(path: Path) -> np.ndarray:
     return np.array(Image.open(path).convert("L"))
 
 
 def load_binary_mask(path: Path) -> np.ndarray:
+    """Load a mask as uint8 binary {0, 1}. Tolerates {0, 255} and {0, 1}."""
     arr = np.array(Image.open(path).convert("L"))
     return (arr > 0).astype(np.uint8)
 
 
-def union_of(masks: list, shape: tuple) -> np.ndarray:
+def union_of(masks: list[np.ndarray], shape: tuple[int, int]) -> np.ndarray:
     if not masks:
         return np.zeros(shape, dtype=np.uint8)
     acc = np.zeros(shape, dtype=bool)
@@ -177,120 +224,88 @@ def union_of(masks: list, shape: tuple) -> np.ndarray:
     return acc.astype(np.uint8)
 
 
-def score_image(stem, gt_mask, output, iou_threshold):
+# ── Per-image evaluation ─────────────────────────────────────────────
+
+def score_image(
+    stem: str,
+    gt_mask: np.ndarray,
+    output: SpotterOutput,
+    iou_threshold: float,
+) -> ImageMetrics:
     H, W = gt_mask.shape
+
     if output.final_masks:
-        # With max_masks=1 there is at most one pred; keep max() for safety.
-        best_iou_val  = max(iou(gt_mask, m)  for m in output.final_masks)
-        best_dice_val = max(dice(gt_mask, m) for m in output.final_masks)
+        best_iou = max(iou(gt_mask, m) for m in output.final_masks)
+        best_dice = max(dice(gt_mask, m) for m in output.final_masks)
     else:
-        best_iou_val = best_dice_val = 0.0
-    # Single-mask inference: use the primary mask (not a multi-nodule union).
-    if output.final_masks:
-        primary = (output.final_masks[0] > 0).astype(np.uint8)
-    else:
-        primary = np.zeros((H, W), dtype=np.uint8)
+        best_iou = 0.0
+        best_dice = 0.0
+
+    union_mask = union_of(output.final_masks, (H, W))
+    u_iou = iou(gt_mask, union_mask)
+    u_dice = dice(gt_mask, union_mask)
+
     return ImageMetrics(
         stem=stem,
         gt_area=int(gt_mask.sum()),
         num_final_masks=len(output.final_masks),
-        best_iou=best_iou_val,
-        best_dice=best_dice_val,
-        union_iou=iou(gt_mask, primary),
-        union_dice=dice(gt_mask, primary),
-        hit=best_iou_val >= iou_threshold,
+        best_iou=best_iou,
+        best_dice=best_dice,
+        union_iou=u_iou,
+        union_dice=u_dice,
+        hit=best_iou >= iou_threshold,
         num_candidates=len(output.raw_candidates),
         num_clusters=len(output.judged),
     )
 
 
-def resolve_image_stem(images_dir: Path, file_name: str) -> str | None:
-    """Return on-disk stem for ``file_name``, case-insensitive."""
-    exact = images_dir / file_name
-    if exact.exists():
-        return exact.stem
-    lower_map = {
-        p.name.lower(): p.stem
-        for p in images_dir.iterdir()
-        if p.suffix.lower() in {".png", ".jpg", ".jpeg"}
-    }
-    return lower_map.get(Path(file_name).name.lower())
+# ── Runner ───────────────────────────────────────────────────────────
 
-
-def list_stems(args: argparse.Namespace, images_dir: Path) -> list[str]:
-    """Image stems to evaluate — full dir, or restricted to a COCO split."""
-    if args.coco_ann:
-        data = json.loads(Path(args.coco_ann).read_text(encoding="utf-8"))
-        stems = []
-        missing = []
-        for im in data["images"]:
-            stem = resolve_image_stem(images_dir, im["file_name"])
-            if stem is None:
-                missing.append(im["file_name"])
-            else:
-                stems.append(stem)
-        stems = sorted(set(stems))
-        print(
-            f"[coco] {args.coco_ann}: {len(data['images'])} listed, "
-            f"{len(stems)} found on disk, {len(missing)} missing"
-        )
-        if missing and len(missing) <= 10:
-            print(f"       missing: {missing}")
-        return stems
+async def run(args: argparse.Namespace) -> None:
+    images_dir = Path(args.images_dir)
+    masks_dir = Path(args.masks_dir)
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     stems = sorted(
         p.stem for p in images_dir.iterdir()
         if p.suffix.lower() in {".png", ".jpg", ".jpeg"}
     )
-    return stems
-
-
-async def run(args: argparse.Namespace) -> None:
-    images_dir = Path(args.images_dir)
-    masks_dir  = Path(args.masks_dir)
-    out_dir    = Path(args.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    stems = list_stems(args, images_dir)
     if args.limit:
         stems = stems[: args.limit]
 
-    inferencers = build_inferencers(args)
-    print(f"Models ({len(inferencers)}):")
-    for inf in inferencers:
-        print(f"  {inf}")
-        inf.warmup()
+    detectors = build_detectors(args)
+    print(f"Detectors: {[d.name for d in detectors]}")
+    for d in detectors:
+        try:
+            d.warmup()
+        except Exception as e:  # noqa: BLE001
+            logger.warning("warmup failed for %s: %s", d.name, e)
 
     spotter = NoduleSpotter(
-        moe=MixtureOfExperts(
-            inferencers,
-            max_concurrency=args.max_concurrency,
-            fail_fast=not args.allow_partial_experts,
-        ),
+        moe=MixtureOfExperts(detectors),
         clusterer=MaskClusterer(
             eps=args.cluster_eps,
             min_samples=args.cluster_min_samples,
-            min_unique_experts=args.cluster_min_unique_experts,
         ),
-        panel=None,
-        max_masks=args.max_masks,
+        panel=None,  # no VLM judge for offline detection eval
     )
 
     agg = AggregateMetrics()
-    t0  = time.time()
+    t0 = time.time()
 
     for idx, stem in enumerate(stems):
         img_path = images_dir / f"{stem}.png"
-        msk_path = masks_dir  / f"{stem}.png"
+        msk_path = masks_dir / f"{stem}.png"
         if not msk_path.exists():
-            logger.info("skipping %s -- no GT mask", stem)
+            logger.info("skipping %s — no GT mask", stem)
             continue
 
-        image   = load_grayscale(img_path)
+        image = load_grayscale(img_path)
         gt_mask = load_binary_mask(msk_path)
         if gt_mask.shape != image.shape:
             logger.warning(
-                "shape mismatch %s: img %s vs mask %s -- skipping",
+                "shape mismatch on %s: img %s vs mask %s — skipping",
                 stem, image.shape, gt_mask.shape,
             )
             continue
@@ -300,14 +315,8 @@ async def run(args: argparse.Namespace) -> None:
         agg.add(m)
 
         if args.save_predictions:
-            if output.final_masks:
-                pred = (output.final_masks[0] > 0).astype(np.uint8)
-            else:
-                pred = np.zeros(image.shape, dtype=np.uint8)
-            # Same basename as the input image so stage-2 DAM inference can
-            # point --masks-dir at this folder (PRED masks). At most one mask
-            # per image (see NoduleSpotter.max_masks).
-            Image.fromarray(pred * 255).save(out_dir / f"{stem}.png")
+            pred = union_of(output.final_masks, gt_mask.shape)
+            Image.fromarray(pred * 255).save(out_dir / f"{stem}_pred.png")
 
         if (idx + 1) % max(1, args.log_every) == 0 or idx == len(stems) - 1:
             running = agg.as_dict(args.iou_threshold)
@@ -316,11 +325,12 @@ async def run(args: argparse.Namespace) -> None:
                 f"[{idx+1}/{len(stems)}] {stem} "
                 f"best_iou={m.best_iou:.3f} dice={m.best_dice:.3f} "
                 f"masks={m.num_final_masks} cands={m.num_candidates} "
-                f"| recall={running['recall']:.3f} "
+                f"| running: recall={running['recall']:.3f} "
                 f"mean_iou={running['mean_best_iou']:.3f} "
                 f"elapsed={dt:.0f}s"
             )
 
+    # ── Final report ──
     final = agg.as_dict(args.iou_threshold)
     print("\n" + "=" * 72)
     print("  DETECTION EVALUATION")
@@ -340,82 +350,52 @@ async def run(args: argparse.Namespace) -> None:
     report_path.write_text(
         json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
     )
-    print(f"\nReport saved: {report_path}")
+    print(f"\nReport: {report_path}")
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(
-        description="Evaluate MMDet nodule detection with clustering."
-    )
+    p = argparse.ArgumentParser()
     p.add_argument("--images-dir", required=True)
-    p.add_argument("--masks-dir",  required=True,
-                   help="GT masks (for IoU/Dice scoring).")
-    p.add_argument("--out-dir",    default="./nodule_spotter_eval")
-    p.add_argument(
-        "--coco-ann",
-        default=None,
-        help="If set, only evaluate images listed in this COCO json "
-             "(e.g. beida_coco/instances_test.json). Keeps stage-1 test "
-             "aligned with stage-2/3 eval splits.",
-    )
+    p.add_argument("--masks-dir", required=True)
+    p.add_argument("--out-dir", default="./nodule_spotter_eval")
+    p.add_argument("--limit", type=int, default=None,
+                   help="Process only the first N images (for smoke tests).")
+    p.add_argument("--log-every", type=int, default=10)
 
+    # Detector selection
     p.add_argument(
-        "--config", dest="config", action="append",
-        metavar="CONFIG.PY",
-        help="Model config .py file. Repeat for MoE.",
+        "--detector", default="classical",
+        help="Detector roster. Components joined with '+'. "
+             "Options: classical, classical2, yolo, yolo-seg.",
     )
-    p.add_argument(
-        "--weights", dest="weights", action="append",
-        metavar="CHECKPOINT.PTH",
-        help="Checkpoint .pth (same order as --config). Repeat for MoE.",
-    )
+    p.add_argument("--classical-percentile", type=float, default=99.5)
+    p.add_argument("--classical-min-area", type=int, default=80)
+    p.add_argument("--classical-max-area", type=int, default=6000)
+    p.add_argument("--classical-top-k", type=int, default=5)
 
-    p.add_argument("--score-thr", type=float, default=0.3)
-    p.add_argument(
-        "--class-id",
-        dest="class_ids",
-        action="append",
-        type=int,
-        default=None,
-        help="Accepted class ID. Repeat for multiple classes (default: 0).",
-    )
-    p.add_argument("--box-mode",  choices=("rect", "ellipse"), default="rect")
-    p.add_argument("--device",    default="cuda:0")
-    p.add_argument("--max-concurrency", type=int, default=1)
-    p.add_argument(
-        "--allow-partial-experts",
-        action="store_true",
-        help="Continue after an expert fails. Default is fail-fast.",
-    )
+    p.add_argument("--yolo-weights", default=None)
+    p.add_argument("--yolo-seg-weights", default=None)
+    p.add_argument("--yolo-conf", type=float, default=0.25)
+    p.add_argument("--yolo-box-mode", choices=("rect", "ellipse"), default="rect")
+    p.add_argument("--yolo-device", default=None)
 
-    p.add_argument("--cluster-eps",         type=float, default=0.5)
-    p.add_argument("--cluster-min-samples", type=int,   default=1)
-    p.add_argument("--cluster-min-unique-experts", type=int, default=1)
-
-    p.add_argument("--iou-threshold",    type=float, default=0.1)
-    p.add_argument("--limit",            type=int,   default=None)
-    p.add_argument("--log-every",        type=int,   default=10)
+    # Clustering
+    p.add_argument("--cluster-eps", type=float, default=0.5)
+    p.add_argument("--cluster-min-samples", type=int, default=1,
+                   help="With a single detector, DBSCAN needs min_samples=1 "
+                        "or every detection becomes noise. Raise to 2 when "
+                        "running >=2 detectors in the MoE.")
+    p.add_argument("--iou-threshold", type=float, default=0.3,
+                   help="best_iou >= this counts as a 'hit'.")
     p.add_argument("--save-predictions", action="store_true")
-    p.add_argument(
-        "--max-masks",
-        type=int,
-        default=1,
-        help="Max accepted masks kept per image after clustering "
-             "(default 1). Use 0 to keep all accepted clusters.",
-    )
-
-    args = p.parse_args()
-    if args.class_ids is None:
-        args.class_ids = [0]
-    # 0 → unlimited (NoduleSpotter treats None/<=0 as no cap)
-    if args.max_masks == 0:
-        args.max_masks = None
-    return args
+    p.add_argument("--log-level", default="INFO")
+    return p.parse_args()
 
 
 if __name__ == "__main__":
+    args = parse_args()
     logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        level=getattr(logging, args.log_level.upper(), logging.INFO),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    asyncio.run(run(parse_args()))
+    asyncio.run(run(args))

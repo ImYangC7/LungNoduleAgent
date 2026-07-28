@@ -147,33 +147,11 @@ class VisionTower(nn.Module):
 
     @property
     def dtype(self):
-        # Prefer a floating-point param; fall back if the submodule is empty
-        # (e.g. a broken DataParallel replica — see train.py's n_gpu guard).
-        for param in self.vision_tower.parameters():
-            if param.is_floating_point():
-                return param.dtype
-        for param in self.parameters():
-            if param.is_floating_point():
-                return param.dtype
-        return torch.float32
+        return self.vision_tower.dtype
 
     @property
     def device(self):
-        # transformers PreTrainedModel.device does next(parameters()) and raises
-        # StopIteration when the module has no params. Resolve from our own
-        # registered tensors instead so the error is actionable.
-        for param in self.vision_tower.parameters():
-            return param.device
-        for param in self.parameters():
-            return param.device
-        for buf in self.buffers():
-            return buf.device
-        raise RuntimeError(
-            "VisionTower has no parameters/buffers to infer device from. "
-            "If you launched with multiple visible GPUs under plain `python` "
-            "(not torchrun), HF Trainer wrapped the model in DataParallel "
-            "which breaks DAM — use CUDA_VISIBLE_DEVICES=0 or torchrun."
-        )
+        return self.vision_tower.device
 
     @property
     def config(self):
